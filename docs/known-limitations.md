@@ -4,45 +4,36 @@ This document tracks limitations in the current implementation with their status
 
 ## Current Limitations
 
-### L1: Package Name Length Constraint
-**Status**: Partial  
-**Severity**: Low  
-**Affects**: Apps with package names longer than 20 characters
-
-The binary manifest template uses a fixed-length package name (`com.example.genappzz` - 20 chars). Package names with different lengths require either:
-- Same-length substitution (current approach)
-- Full string pool reconstruction (not implemented)
-
-**Workaround**: Use package names with ~20 characters (e.g., `com.example.myappname`)
-
-**Resolution**: Implement proper AXML encoder with dynamic string pool in Phase 2.
-
----
-
-### L2: No Resource Compilation
+### L1: No XML Resource Compilation ⚠️
 **Status**: Unsupported  
 **Severity**: Medium  
-**Affects**: Apps requiring XML layouts, drawables, or other resources
+**Affects**: Apps requiring XML layouts, drawables, or compiled resources
 
-Currently generated apps can only use programmatic UI (views created in code). XML layout inflation, drawable resources, and compiled resources are not supported.
+Currently generated apps can only use programmatic UI (views created in code or Jetpack Compose). XML layout inflation, drawable resources, and `resources.arsc` are not supported.
+
+**Root Cause**: Resource compilation requires AAPT2, which is a native binary. Bundling AAPT2 for ARM64/x86_64 devices requires:
+- Pre-built AAPT2 binaries for each architecture
+- Placing binaries in `jniLibs/` directories  
+- Executing from `nativeLibraryDir` (W^X policy)
 
 **Workaround**: Use Jetpack Compose or programmatic View creation.
 
-**Resolution**: Implement resource compilation in Phase 2+. Options:
-1. Bundled AAPT2 binary (architecture-specific, W^X restrictions)
-2. Pure-Java resource compiler (high effort)
-3. Compose-only apps (no XML resources needed)
+**Resolution Plan**:
+1. Obtain/build AAPT2 for `arm64-v8a` and `x86_64`
+2. Bundle in `jniLibs/{abi}/libaapt2.so`
+3. Execute from `context.applicationInfo.nativeLibraryDir`
+4. Implement resource compilation wrapper
 
 ---
 
-### L3: Java Only
+### L2: Java Only (No Kotlin)
 **Status**: Unsupported  
 **Severity**: Medium  
 **Affects**: Users wanting Kotlin-based generated apps
 
 Only Java source compilation is supported. Kotlin compilation requires either:
-- kotlin-compiler-embeddable (likely has similar javax.tools issues)
-- Custom Kotlin compiler build
+- `kotlin-compiler-embeddable` (likely has javax.tools dependencies)
+- Custom Kotlin compiler build for Android
 
 **Workaround**: Generated apps use Java. AppForge host app uses Kotlin.
 
@@ -50,67 +41,80 @@ Only Java source compilation is supported. Kotlin compilation requires either:
 
 ---
 
-### L4: ARM64 Physical Device Untested
+### L3: ARM64 Physical Device Untested
 **Status**: Untested  
-**Severity**: Medium  
+**Severity**: Low  
 **Affects**: Actual end-user experience
 
-Testing has been performed on x86_64 emulator with KVM acceleration. ARM64 physical device behavior is theoretically identical but unverified.
+Testing has been performed on x86_64 emulator with KVM. ARM64 physical device behavior is theoretically identical but unverified.
 
 **Validation**: Run `scripts/device-validate.sh` on ARM64 device.
 
-**Resolution**: Physical device testing in Phase 1 completion.
+**Expected Result**: Should work identically to emulator - all code is pure Java/Kotlin, no native dependencies in the core pipeline.
 
 ---
 
-### L5: No Code Optimization
+### L4: No Code Optimization
 **Status**: Unsupported  
 **Severity**: Low  
 **Affects**: APK size, runtime performance
 
 Generated APKs include unoptimized DEX code. R8/ProGuard shrinking and optimization are not applied.
 
-**Impact**: Slightly larger APK sizes, no obfuscation.
+**Impact**: Slightly larger APK sizes (~1-2KB DEX), no obfuscation.
 
-**Resolution**: Consider R8 integration in future phases.
+**Resolution**: Consider R8 optimization in future phases.
 
 ---
 
-### L6: Single Activity Only
+### L5: Single Activity Only
 **Status**: Partial  
 **Severity**: Low  
 **Affects**: Complex apps with multiple screens
 
-The current template supports a single MainActivity. Multi-activity apps would require manifest modifications.
+The current manifest template supports a single MainActivity. Multi-activity apps would require manifest modifications.
 
 **Workaround**: Use single-activity architecture with fragments or Compose navigation.
 
-**Resolution**: Extend manifest template for multiple activities.
+**Resolution**: Extend BinaryXmlEncoder for multiple activities.
 
 ---
 
-### L7: No Permissions Support
+### L6: No Permissions Support
 **Status**: Unsupported  
 **Severity**: Medium  
 **Affects**: Apps requiring runtime permissions
 
-The manifest template doesn't include permission declarations. Apps requiring camera, location, storage, etc. would fail.
+The manifest doesn't include permission declarations. Apps requiring camera, location, storage, etc. would fail.
 
-**Resolution**: Add permission support to manifest generation in Phase 2.
+**Resolution**: Add permission support to BinaryXmlEncoder in Phase 2.
 
 ---
 
-### L8: APK Size (Host App)
+### L7: APK Size (Host App)
 **Status**: Partial  
 **Severity**: Low  
 **Affects**: Initial download size
 
-The AppForge host app bundles android.jar (26MB) for ECJ compilation. This increases APK size significantly.
+The AppForge host app bundles `android.jar` (26MB) for ECJ compilation. This increases APK size significantly.
+
+**Current Size**: ~40MB debug APK
 
 **Potential Mitigations**:
 - Split APK delivery (download android.jar on first use)
-- Compression
+- Compression (android.jar compresses well)
 - Minimal android.jar with only common classes
+
+---
+
+### L8: Install from Unknown Sources
+**Status**: Expected Behavior  
+**Severity**: Low  
+**Affects**: First-time users
+
+Users must enable "Install from unknown sources" for AppForge before installing generated apps. This is a one-time setting per app.
+
+**Note**: This is standard Android behavior for sideloaded apps, not a limitation of AppForge.
 
 ---
 
@@ -123,10 +127,29 @@ The AppForge host app bundles android.jar (26MB) for ECJ compilation. This incre
 | Untested | Feature may work but hasn't been verified |
 | Experimental | Feature implemented but not production-ready |
 
+---
+
 ## Implementation Priority
 
-| Priority | Limitations |
-|----------|-------------|
-| P1 (Phase 1) | L4 (ARM64 testing) |
-| P2 (Phase 2) | L1, L2, L7 |
-| P3 (Phase 3+) | L3, L5, L6, L8 |
+| Priority | Limitations | Phase |
+|----------|-------------|-------|
+| P1 | L3 (ARM64 testing) | Phase 1 |
+| P2 | L1 (Resources), L6 (Permissions) | Phase 2 |
+| P3 | L2 (Kotlin), L4 (Optimization), L5 (Multi-activity) | Phase 3+ |
+| P4 | L7 (Host size), L8 (Known behavior) | Future |
+
+---
+
+## What Works
+
+Despite limitations, the following are fully functional:
+
+| Feature | Status |
+|---------|--------|
+| Java source compilation | ✅ Tested |
+| Arbitrary package names | ✅ Tested |
+| APK signing with Keystore | ✅ Tested |
+| App updates (same signature) | ✅ Tested |
+| In-app installation | ✅ Tested |
+| Programmatic UI | ✅ Supported |
+| Jetpack Compose apps | ✅ Supported |

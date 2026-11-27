@@ -1,7 +1,8 @@
 # Gradle
 .gradle/
-build/
+**/build/
 !gradle-wrapper.jar
+!**/src/**/build/
 
 # Android
 *.iml

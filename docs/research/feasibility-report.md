@@ -158,15 +158,13 @@ The template uses a 20-character package name (`com.example.genappzz`) that can 
 
 ## Known Limitations
 
-1. **Package Name Length**: Template patching requires matching string length. Different lengths require full string pool reconstruction.
+1. **Resource Compilation**: Not implemented. Apps limited to programmatic UI (no XML layouts, drawables). Requires AAPT2 for ARM64/x86_64.
 
-2. **Resource Compilation**: Not implemented. Apps limited to programmatic UI (no XML layouts, drawables).
+2. **Kotlin Support**: Not implemented. Only Java compilation tested.
 
-3. **Kotlin Support**: Not implemented. Only Java compilation tested.
+3. **ARM64 Device**: Not yet tested. Emulator uses x86_64 with KVM. Use `scripts/device-validate.sh` for physical device testing.
 
-4. **ARM64 Device**: Not tested. Emulator uses x86_64 with KVM.
-
-5. **APK Size**: Generated apps include full DEX (1KB+). No code shrinking/optimization.
+4. **APK Size**: Generated apps include full DEX (1KB+). No code shrinking/optimization.
 
 ## Recommendations
 

@@ -2,7 +2,7 @@
 
 **On-device Android app generation without cloud compilation.**
 
-AppForge is an Android app that enables users to create, compile, and install Android apps entirely on-device using natural language (future feature) or templates. No remote servers, no mandatory accounts, no cloud compilation.
+AppForge is an Android app that enables users to create, compile, sign, and install Android apps entirely on-device. No remote servers, no mandatory accounts, no cloud compilation.
 
 ## Status
 
@@ -11,43 +11,61 @@ AppForge is an Android app that enables users to create, compile, and install An
 | Java Compilation (ECJ) | ✅ Tested |
 | DEX Conversion (D8) | ✅ Tested |
 | APK Packaging | ✅ Tested |
+| Binary Manifest (AXML) | ✅ Tested |
 | APK Signing (Keystore) | ✅ Tested |
-| App Installation | ✅ Tested |
+| In-App Installation | ✅ Tested |
+| App Updates | ✅ Tested |
 | AI Code Generation | 🚧 Planned |
+| XML Resource Compilation | 🚧 Planned |
 | Kotlin Support | ⬜ Future |
-| Resource Compilation | ⬜ Future |
 
-## Quick Start
+## Download
 
-### Prerequisites
-- Android Studio or Android SDK (API 34)
-- JDK 17+
+**Option 1: GitHub Releases** (Recommended)
+- Download the latest APK from [Releases](../../releases)
 
-### Setup
+**Option 2: CI Artifacts**
+- Go to [Actions](../../actions) > Latest "Build and Release" workflow
+- Download the `appforge-debug` artifact
+
+**Option 3: Build Locally**
 ```bash
-# Download android.jar for ECJ compilation
+# Clone repository
+git clone <repo-url>
+cd appforge
+
+# Setup android.jar (required for ECJ compilation)
 ./scripts/setup-android-jar.sh
-```
 
-### Build
-```bash
+# Build
 cd android
 ./gradlew assembleDebug
-```
 
-### Install
-```bash
+# Install
 adb install app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### Test on Physical Device
-```bash
-./scripts/device-validate.sh
-```
+## Quick Start
+
+1. **Install AppForge** on your Android device (API 26+)
+2. **Create a project** - tap the + button, enter a name
+3. **Build** - tap Build to compile on-device
+4. **Install** - tap Install to install the generated app
+5. **Launch** - open your newly created app!
+
+## Requirements
+
+- **Android 8.0+** (API 26)
+- **~100MB storage** for toolchain
+- **No internet** required for compilation
 
 ## How It Works
 
 AppForge bundles a complete compilation toolchain that runs on Android:
+
+```
+Java Source → ECJ → .class files → D8 → DEX → APK → Signed APK
+```
 
 1. **ECJ (Eclipse Compiler for Java)** - Compiles Java source to .class files
 2. **D8** - Converts .class files to Android DEX format
@@ -56,6 +74,20 @@ AppForge bundles a complete compilation toolchain that runs on Android:
 
 All compilation happens on-device. Generated apps run independently of AppForge.
 
+## Physical Device Testing
+
+To validate on your ARM64 phone:
+
+```bash
+./scripts/device-validate.sh
+```
+
+This script:
+1. Verifies device requirements (API 26+)
+2. Installs AppForge
+3. Guides you through the test flow
+4. Collects and validates build logs
+
 ## Project Structure
 
 ```
@@ -63,37 +95,48 @@ android/
 ├── app/                    # Main AppForge application
 │   └── src/main/
 │       ├── assets/
-│       │   ├── android.jar           # SDK classes for ECJ (26MB)
-│       │   └── template_manifest.bin  # Binary manifest template
+│       │   └── android.jar  # SDK classes for ECJ (26MB)
 │       └── java/com/appforge/app/
-│           ├── ui/                    # Jetpack Compose UI
-│           └── build/                 # Compilation engine
-│               ├── EcjJavaCompiler.kt
-│               ├── D8DexCompiler.kt
-│               ├── SimpleApkPackager.kt
-│               └── KeystoreApkSigner.kt
+│           ├── ui/          # Jetpack Compose UI
+│           └── build/       # Compilation engine
+│               ├── EcjJavaCompiler.kt     # Java → .class
+│               ├── D8DexCompiler.kt       # .class → DEX
+│               ├── BinaryXmlEncoder.kt    # Manifest AXML
+│               ├── SimpleApkPackager.kt   # APK creation
+│               └── KeystoreApkSigner.kt   # APK signing
 └── compiler/
     └── java-stubs/        # javax.* stubs for ECJ
 ```
 
 ## Documentation
 
-- [Feasibility Report](docs/research/feasibility-report.md) - Technical analysis of on-device compilation
-- [Test Results](docs/testing/test-results.md) - End-to-end test evidence
-- [Known Limitations](docs/known-limitations.md) - Current constraints and planned fixes
+| Document | Description |
+|----------|-------------|
+| [Feasibility Report](docs/research/feasibility-report.md) | Technical analysis of on-device compilation |
+| [Test Results](docs/testing/test-results.md) | End-to-end test evidence |
+| [Known Limitations](docs/known-limitations.md) | Current constraints and plans |
 
 ## Security
 
-- **Signing Keys**: Stored in Android Keystore (hardware-backed when available), never exported
+- **Signing Keys**: Stored in Android Keystore (hardware-backed when available)
 - **Installation**: Via PackageInstaller with user approval, no silent installs
 - **API Keys**: Stored in EncryptedSharedPreferences (future)
 - **Generated Code**: User reviews before compilation
 
-## Requirements
+## Known Limitations
 
-- Android 8.0 (API 26) or higher
-- ~100MB storage for toolchain
-- No internet required for compilation
+| Limitation | Status | Notes |
+|------------|--------|-------|
+| Java only | Current | Kotlin planned for future |
+| No XML layouts | Current | Programmatic UI only; AAPT2 integration planned |
+| ARM64 untested | Pending | Emulator tested; run device-validate.sh |
+
+## Contributing
+
+1. Fork the repository
+2. Create a feature branch
+3. Run tests: `./gradlew test`
+4. Submit a pull request
 
 ## License
 
