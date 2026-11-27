@@ -8,6 +8,8 @@ androidxLifecycle = "2.7.0"
 androidxActivity = "1.8.2"
 androidxBrowser = "1.7.0"
 androidxSecurity = "1.1.0-alpha06"
+androidxBiometric = "1.1.0"
+androidxNavigation = "2.7.6"
 composeBom = "2024.01.00"
 composeCompiler = "1.5.8"
 material3 = "1.2.0"
@@ -45,6 +47,8 @@ compose-material3 = { module = "androidx.compose.material3:material3", version.r
 # Browser and Security
 androidx-browser = { module = "androidx.browser:browser", version.ref = "androidxBrowser" }
 androidx-security-crypto = { module = "androidx.security:security-crypto", version.ref = "androidxSecurity" }
+androidx-biometric = { module = "androidx.biometric:biometric", version.ref = "androidxBiometric" }
+androidx-navigation-compose = { module = "androidx.navigation:navigation-compose", version.ref = "androidxNavigation" }
 
 # Testing
 junit = { module = "junit:junit", version.ref = "junit" }

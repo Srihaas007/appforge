@@ -20,7 +20,8 @@ import com.appforge.app.ui.viewmodel.UiState
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppForgeApp(
-    viewModel: MainViewModel = viewModel()
+    viewModel: MainViewModel = viewModel(),
+    onOpenPermissionReview: ((manifestXml: String) -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -32,7 +33,26 @@ fun AppForgeApp(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     titleContentColor = MaterialTheme.colorScheme.onPrimary
-                )
+                ),
+                actions = {
+                    if (onOpenPermissionReview != null) {
+                        TextButton(
+                            onClick = {
+                                onOpenPermissionReview(
+                                    """
+                                    <manifest>
+                                      <uses-permission android:name="android.permission.INTERNET"/>
+                                      <uses-permission android:name="android.permission.CAMERA"/>
+                                      <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+                                    </manifest>
+                                    """.trimIndent()
+                                )
+                            }
+                        ) {
+                            Text("Permissions", color = MaterialTheme.colorScheme.onPrimary)
+                        }
+                    }
+                }
             )
         },
         floatingActionButton = {
