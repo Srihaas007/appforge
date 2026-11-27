@@ -1,0 +1,79 @@
+AppForge
+Copyright 2026 AppForge Contributors
+
+This product includes software developed by the AppForge project.
+
+================================================================================
+Third-Party Software Notices
+================================================================================
+
+This product includes the following third-party software:
+
+--------------------------------------------------------------------------------
+Eclipse Compiler for Java (ECJ)
+--------------------------------------------------------------------------------
+Copyright (c) Eclipse Foundation and others
+Licensed under the Eclipse Public License 2.0 (EPL-2.0)
+https://www.eclipse.org/legal/epl-2.0/
+
+The EPL-2.0 is compatible with Apache-2.0 when ECJ is used as a "Secondary
+License" per EPL-2.0 section 3. ECJ is bundled as a dependency, not modified.
+
+--------------------------------------------------------------------------------
+D8/R8 (Android DEX Compiler)
+--------------------------------------------------------------------------------
+Copyright (c) Google LLC
+Licensed under the Apache License, Version 2.0
+https://android.googlesource.com/platform/tools/base/+/studio-main/LICENSE
+
+--------------------------------------------------------------------------------
+apksig (Android APK Signing Library)
+--------------------------------------------------------------------------------
+Copyright (c) Google LLC
+Licensed under the Apache License, Version 2.0
+https://android.googlesource.com/platform/tools/apksig/+/main/LICENSE
+
+--------------------------------------------------------------------------------
+Android SDK (android.jar)
+--------------------------------------------------------------------------------
+Copyright (c) Google LLC
+The android.jar stub library is licensed under the Apache License, Version 2.0
+https://developer.android.com/studio/terms
+
+android.jar is downloaded separately by the user via scripts/setup-android-jar.sh
+and is not distributed with this source code.
+
+--------------------------------------------------------------------------------
+Jetpack Libraries (AndroidX)
+--------------------------------------------------------------------------------
+Copyright (c) Google LLC
+Licensed under the Apache License, Version 2.0
+https://developer.android.com/jetpack/androidx
+
+--------------------------------------------------------------------------------
+Kotlin
+--------------------------------------------------------------------------------
+Copyright (c) JetBrains s.r.o.
+Licensed under the Apache License, Version 2.0
+https://github.com/JetBrains/kotlin/blob/master/license/LICENSE.txt
+
+--------------------------------------------------------------------------------
+AppAuth for Android (if used for OAuth)
+--------------------------------------------------------------------------------
+Copyright (c) OpenID Foundation
+Licensed under the Apache License, Version 2.0
+https://github.com/openid/AppAuth-Android/blob/master/LICENSE
+
+================================================================================
+License Compatibility Analysis
+================================================================================
+
+See docs/decisions/licensing-compatibility.md for detailed analysis.
+
+Summary:
+- ECJ (EPL-2.0): Compatible with Apache-2.0 as per EPL-2.0 section 3
+- D8/R8: Apache-2.0 (fully compatible)
+- apksig: Apache-2.0 (fully compatible)
+- android.jar: Apache-2.0 (not bundled; user downloads)
+- AndroidX: Apache-2.0 (fully compatible)
+- Kotlin: Apache-2.0 (fully compatible)
