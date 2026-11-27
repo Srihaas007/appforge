@@ -1,0 +1,25 @@
+# Gradle
+.gradle/
+build/
+!gradle-wrapper.jar
+
+# Android
+*.iml
+.idea/
+*.apk
+!docs/testing/evidence/*.apk
+
+# Large assets (download separately)
+android/app/src/main/assets/android.jar
+
+# Local configuration
+local.properties
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+*.swp
+*~

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AppForge</string>
+    <string name="create_project">Create Project</string>
+    <string name="build_project">Build</string>
+    <string name="install_app">Install</string>
+    <string name="project_name">Project Name</string>
+    <string name="package_name">Package Name</string>
+    <string name="building">Building…</string>
+    <string name="build_success">Build Successful</string>
+    <string name="build_failed">Build Failed</string>
+    <string name="no_projects">No projects yet. Create your first app!</string>
+</resources>
