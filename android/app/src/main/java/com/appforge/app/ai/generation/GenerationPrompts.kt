@@ -76,8 +76,28 @@ OUTPUT FORMAT — reply with ONLY one JSON object, no markdown fences, no commen
         "Build this Android app:\n\n" + userPrompt.trim()
 
     /**
+     * How to answer a change or a fix: only the files that change. Unchanged files are omitted and
+     * AppForge keeps them (GenerationContract.merge), so a small change to a big app is a small,
+     * fast reply instead of a full rewrite that can time out.
+     */
+    val PARTIAL_REPLY_FORMAT: String = """
+REPLY FORMAT FOR THIS REQUEST — one JSON object, no markdown fences, no commentary:
+{"appName":"...","icon":{...},"files":[ ...only the files you change... ]}
+Each entry in "files" is ONE of:
+- {"path":"Board.java","edits":[{"find":"<exact current text>","replace":"<new text>"}]} — targeted edits.
+  "find" is copied EXACTLY from the current file (same spaces and line breaks), includes enough lines to
+  occur exactly ONCE, and edits apply in order. Best for small or medium changes inside a file.
+- {"path":"Board.java","content":"<complete new file>"} — a full rewrite of a file, or a NEW file.
+- {"path":"Old.java","delete":true} — remove a file (never MainActivity.java).
+Files you do not list are kept exactly as they are, so do NOT resend unchanged files. Use "content"
+when you change most of a file. Never send UiKit.java. The merged app must still compile and follow
+every hard constraint.
+""".trim()
+
+    /**
      * Input for a "Fix with AI" attempt: the original request, the errors, and every current
-     * file, asking for the complete corrected file set in the same JSON format.
+     * file. When there are current files the model may reply with only the files it fixes
+     * ([PARTIAL_REPLY_FORMAT]); otherwise it must produce the full app again.
      */
     fun fixInput(userPrompt: String, appName: String, files: List<GeneratedFile>, errors: List<String>): String {
         val modelFiles = files.filter { it.path != GenerationContract.UI_KIT_FILE }
@@ -97,11 +117,13 @@ OUTPUT FORMAT — reply with ONLY one JSON object, no markdown fences, no commen
             append(errorText.ifBlank { "(no error text)" }).append("\n\n")
             if (modelFiles.isEmpty()) {
                 append("The previous reply could not be used at all. Produce the full app again.\n\n")
+                append("Reply with the COMPLETE set of files as one JSON object ")
+                append("in exactly the same format, and keep following every hard constraint.")
             } else {
                 append("Current files (JSON):\n").append(current.toString()).append("\n\n")
+                append("Fix every error. Change only what is needed.\n\n")
+                append(PARTIAL_REPLY_FORMAT)
             }
-            append("Reply with the COMPLETE corrected set of files (every file, not a diff) as one JSON object ")
-            append("in exactly the same format, and keep following every hard constraint.")
         }
     }
 
@@ -109,14 +131,14 @@ OUTPUT FORMAT — reply with ONLY one JSON object, no markdown fences, no commen
         JsonObject(mapOf("path" to JsonPrimitive(f.path), "content" to JsonPrimitive(f.content)))
     })
 
-    /** Max characters of source sent with a change request (well under model context limits). */
-    const val MAX_EDIT_SOURCE_CHARS = 150_000
     const val MAX_HISTORY_ITEMS = 10
 
     /**
      * Input for "Change this app": the original request, earlier changes, the current icon and
      * every current source file (except UiKit.java, which AppForge provides), plus the new change.
-     * The model must reply with the COMPLETE updated file set in the normal JSON format.
+     * The sources are never truncated (a cut-off file made the model rewrite a broken app); their
+     * size is already bounded by GenerationContract's limits. The model replies with only the
+     * files it changes ([PARTIAL_REPLY_FORMAT]); AppForge merges them with the unchanged files.
      */
     fun editInput(
         originalPrompt: String,
@@ -137,8 +159,8 @@ OUTPUT FORMAT — reply with ONLY one JSON object, no markdown fences, no commen
             ).toMap())
         }
         fields["files"] = filesJson(modelFiles)
-        var current = JsonObject(fields).toString()
-        if (current.length > MAX_EDIT_SOURCE_CHARS) current = current.take(MAX_EDIT_SOURCE_CHARS) + " … (truncated)"
+        val current = JsonObject(fields).toString()
+        val totalBytes = modelFiles.sumOf { it.content.toByteArray(Charsets.UTF_8).size }
         return buildString {
             append("Change this existing Android app. Keep everything that already works unless the change says otherwise.\n\n")
             append("Original request:\n").append(originalPrompt.trim().ifEmpty { "(unknown)" }).append("\n\n")
@@ -148,12 +170,15 @@ OUTPUT FORMAT — reply with ONLY one JSON object, no markdown fences, no commen
                 earlier.forEachIndexed { i, h -> append(i + 1).append(". ").append(h).append('\n') }
                 append('\n')
             }
-            append("Current app (JSON, same format as your reply):\n").append(current).append("\n\n")
+            append("Current app (JSON; ${modelFiles.size} file(s), ${totalBytes / 1024} KB of the ")
+            append("${GenerationContract.MAX_TOTAL_BYTES / 1024} KB and ${GenerationContract.MAX_FILES}-file limits):\n")
+            append(current).append("\n\n")
             append("Requested change:\n").append(changeRequest.trim()).append("\n\n")
-            append("Reply with the COMPLETE updated app (every file, including unchanged ones; not a diff) as one JSON ")
-            append("object in exactly the same format. Keep the same appName unless the change asks to rename it. ")
-            append("Include \"icon\" (keep the current one unless the change affects it). Keep using UiKit, follow ")
-            append("the design rules and every hard constraint, and keep saved data compatible (same SharedPreferences keys).")
+            append("Implement the change completely. Keep the same appName unless the change asks to rename it. ")
+            append("Include \"icon\" only if the change affects it (otherwise the current one is kept). Keep using ")
+            append("UiKit, follow the design rules and every hard constraint, and keep saved data compatible ")
+            append("(same SharedPreferences keys).\n\n")
+            append(PARTIAL_REPLY_FORMAT)
         }
     }
 }

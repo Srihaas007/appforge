@@ -52,7 +52,8 @@ class GenerationPromptsTest {
         assertTrue(input.contains("Original request:\na habit tracker"))
         assertTrue(input.contains("1. add streaks"))
         assertTrue(input.contains("Requested change:\nadd a dark mode toggle and make the buttons green"))
-        assertTrue(input.contains("COMPLETE updated app"))
+        assertTrue(input.contains("only the files you change"))
+        assertTrue(input.contains("\"edits\""))
         val jsonLine = input.lines().first { it.startsWith("{\"appName\"") }
         val parsed = GenerationContract.parse(jsonLine) as ParseResult.Ok
         // UiKit.java is AppForge's, so it is not sent to the model.

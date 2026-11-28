@@ -20,7 +20,7 @@ Reply = one JSON object `{"appName": "...", "files": [{"path": "MainActivity.jav
   Absolute paths, drive letters, `..`, Kotlin, and other extensions are rejected.
   `AndroidManifest.xml`, `res/**`, Gradle files are ignored with a warning (manifest is synthesized,
   XML resources are not compiled — see known-limitations L1/L5/L6).
-- Max 8 files, 64 KB each, 192 KB total. `MainActivity extends android.app.Activity` is required.
+- Max 12 files, 64 KB each, 256 KB total. Changes and fixes may reply with only the files they change (full `content`, find/replace `edits`, or `delete`); AppForge merges them with the unchanged files (`GenerationContract.merge`) and validates the merged app. `MainActivity extends android.app.Activity` is required.
 - Imports limited to `android.*`, `java.*`, `javax.*`, `org.json.*`, `org.w3c.dom.*`, `org.xml.sax.*`;
   app `R.*` references are rejected (no R class).
 - The `package` line is rewritten to `com.appforge.generated.<slug>` derived from the app name.
