@@ -50,6 +50,10 @@ import com.appforge.app.ui.apps.AppsScreen
 import com.appforge.app.ui.build.BuildPhase
 import com.appforge.app.ui.build.BuildProgressScreen
 import com.appforge.app.ui.build.BuildProgressUi
+import com.appforge.app.ui.build.GenerationScreen
+import com.appforge.app.ai.generation.CannedCodeGenModel
+import com.appforge.app.ai.generation.CodeGenModel
+import android.content.pm.ApplicationInfo
 import com.appforge.app.ui.build.mapStageToPhase
 import com.appforge.app.ui.consent.ConsentManager
 import com.appforge.app.ui.home.HomeScreen
@@ -84,6 +88,7 @@ object Routes {
     const val PERMISSION_REVIEW = "permission_review"
     const val APP_DETAIL = "app/{projectId}"
     const val BUILD = "build"
+    const val GENERATE = "generate"
 }
 
 private data class TabItem(
@@ -126,6 +131,14 @@ fun AppRoot(
 
     val aiConnected = chatgptAuth is AuthState.Authenticated ||
         openRouterAuth is AuthState.Authenticated
+
+    // The connected provider that writes the code (ChatGPT first, then OpenRouter).
+    val codeGenModel: CodeGenModel? = when {
+        chatgptAuth is AuthState.Authenticated -> chatgpt
+        openRouterAuth is AuthState.Authenticated -> openRouter
+        else -> null
+    }
+    val pipeline by vm.pipeline.collectAsState()
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -181,6 +194,29 @@ fun AppRoot(
                             "Signing…"
                         )
                         navController.navigate(Routes.BUILD) { launchSingleTop = true }
+                    }
+                    "/sample-generate" -> {
+                        // DEBUG BUILDS ONLY: runs the real validate -> write -> on-device build ->
+                        // install pipeline with a canned model reply from src/debug/assets.
+                        // No AI is called. Release builds ignore this link and ship no sample assets.
+                        val debuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                        if (debuggable) {
+                            val broken = uri.getQueryParameter("broken") == "1"
+                            val replies = runCatching {
+                                val names = if (broken) listOf("debug/sample_app_broken.json", "debug/sample_app.json")
+                                            else listOf("debug/sample_app.json")
+                                names.map { n -> context.assets.open(n).bufferedReader().use { it.readText() } }
+                            }.getOrNull()
+                            if (replies != null) {
+                                vm.startGeneration(
+                                    uri.getQueryParameter("prompt") ?: "Debug sample: a tip calculator",
+                                    CannedCodeGenModel(replies)
+                                )
+                                navController.navigate(Routes.GENERATE) { launchSingleTop = true }
+                            } else {
+                                Log.w("AppForge", "Debug sample assets missing")
+                            }
+                        }
                     }
                     "/app" -> {
                         // Ensure a demo project exists then open detail
@@ -279,11 +315,11 @@ fun AppRoot(
                     aiConnected = aiConnected,
                     onOpenAiAccounts = { navController.navigate(Routes.AI_ACCOUNTS) },
                     onBuildPrompt = { prompt ->
-                        if (!aiConnected) {
+                        if (codeGenModel == null) {
                             navController.navigate(Routes.AI_ACCOUNTS)
                         } else {
-                            buildLog = emptyList()
-                            vm.createAndBuildFromPrompt(prompt)
+                            vm.startGeneration(prompt, codeGenModel)
+                            navController.navigate(Routes.GENERATE) { launchSingleTop = true }
                         }
                     },
                     onOpenProject = { id ->
@@ -496,6 +532,26 @@ fun AppRoot(
                             navController.navigate(Routes.PERMISSION_REVIEW)
                         },
                         onBack = { navController.popBackStack() }
+                    )
+                }
+            }
+
+            composable(Routes.GENERATE) {
+                val st = pipeline
+                if (st == null) {
+                    LaunchedEffect(Unit) { navController.popBackStack() }
+                } else {
+                    GenerationScreen(
+                        state = st,
+                        onBack = { navController.popBackStack() },
+                        onFixWithAi = vm::fixWithAi,
+                        onRetry = vm::retryGeneration,
+                        onSignIn = { navController.navigate(Routes.AI_ACCOUNTS) },
+                        onInstall = vm::installGenerated,
+                        onDone = {
+                            vm.dismissPipeline()
+                            navController.popBackStack()
+                        }
                     )
                 }
             }

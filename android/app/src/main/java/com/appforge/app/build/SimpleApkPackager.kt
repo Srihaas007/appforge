@@ -98,7 +98,10 @@ class SimpleApkPackager(private val context: Context) {
     
     private fun createMinimalBinaryManifest(xmlContent: String, packageName: String): ByteArray {
         // Parse some info from the XML if available, otherwise use defaults
-        val appLabel = packageName.substringAfterLast(".").replaceFirstChar { it.uppercase() }
+        // Use the project's android:label (the app name) when present; otherwise derive from the package.
+        val appLabel = Regex("android:label=\"([^\"@]{1,40})\"").find(xmlContent)?.groupValues?.get(1)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: packageName.substringAfterLast(".").replaceFirstChar { it.uppercase() }
         val activityName = "$packageName.MainActivity"
         
         return BinaryXmlEncoder.encodeManifest(

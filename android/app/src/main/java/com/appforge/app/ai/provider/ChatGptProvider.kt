@@ -8,6 +8,8 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.appforge.app.MainActivity
 import com.appforge.app.auth.AuthExchangeService
+import com.appforge.app.ai.generation.CodeGenModel
+import com.appforge.app.ai.generation.ModelReply
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,10 +34,12 @@ import java.util.UUID
  * 4. Wait until MainActivity is foreground; exchange inside a short dataSync FGS
  * 5. Retry DNS/network failures with backoff; keep code/verifier for Retry button
  */
-class ChatGptProvider(private val context: Context) : AiProvider {
+class ChatGptProvider(private val context: Context) : AiProvider, CodeGenModel {
 
     companion object {
         private const val TAG = "AppForge-Auth"
+        private const val MODELS_URL = "https://api.openai.com/v1/models"
+        private const val RESPONSES_URL = "https://api.openai.com/v1/responses"
 
         private val SUPPORTED_PLANS = setOf("go", "plus", "pro", "business", "team", "enterprise")
 
@@ -267,7 +271,7 @@ class ChatGptProvider(private val context: Context) : AiProvider {
         } finally {
             try {
                 server.stop()
-            } catch (_: Exception) {
+            } catch (ignored: Exception) {
             }
             loopbackServer = null
         }
@@ -794,8 +798,151 @@ class ChatGptProvider(private val context: Context) : AiProvider {
                     else -> value
                 }
             }
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             emptyMap()
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Code generation via the documented Sign in with ChatGPT inference route:
+    //   GET  https://api.openai.com/v1/models      (account-specific model catalog)
+    //   POST https://api.openai.com/v1/responses   (store=false, stream=true, wait for response.completed)
+    // Source: https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference
+    // Tokens are never logged.
+    // ---------------------------------------------------------------------------------------
+
+    private class ChatGptAuthRejected(val httpCode: Int) : Exception("HTTP $httpCode")
+
+    @Volatile
+    private var cachedModelSlug: String? = null
+
+    private fun resolveModelSlug(accessToken: String): String? {
+        cachedModelSlug?.let { return it }
+        val conn = (URL(MODELS_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 30_000
+            readTimeout = 60_000
+            setRequestProperty("Authorization", "Bearer $accessToken")
+        }
+        val code = conn.responseCode
+        if (code == 401) throw ChatGptAuthRejected(code)
+        if (code != 200) {
+            Log.w(TAG, "Model list failed HTTP $code")
+            return null
+        }
+        val body = JSONObject(conn.inputStream.bufferedReader().readText())
+        val models = body.optJSONArray("models") ?: JSONArray()
+        var first: String? = null
+        var listed: String? = null
+        for (i in 0 until models.length()) {
+            val m = models.optJSONObject(i) ?: continue
+            val slug = m.optString("slug").takeIf { it.isNotBlank() } ?: continue
+            if (first == null) first = slug
+            if (listed == null && m.optString("visibility") == "list") listed = slug
+        }
+        val chosen = listed ?: first
+        Log.i(TAG, "ChatGPT model for generation: ${chosen ?: "none"} (${models.length()} in catalog)")
+        cachedModelSlug = chosen
+        return chosen
+    }
+
+    override suspend fun complete(instructions: String, input: String): ModelReply = withContext(Dispatchers.IO) {
+        val accessToken = getValidAccessToken()
+            ?: return@withContext ModelReply.AuthRequired("ChatGPT is not signed in (or the session expired). Sign in again in AI accounts.")
+        try {
+            val model = resolveModelSlug(accessToken)
+                ?: return@withContext ModelReply.Failed("ChatGPT returned no models for this account (GET /v1/models).")
+            val body = JSONObject().apply {
+                put("model", model)
+                put("instructions", instructions)
+                put("input", JSONArray().put(JSONObject().put("role", "user").put("content", input)))
+                put("store", false)
+                put("stream", true)
+            }
+            val conn = (URL(RESPONSES_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 30_000
+                readTimeout = 240_000
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "text/event-stream")
+                doOutput = true
+            }
+            conn.outputStream.bufferedWriter().use { it.write(body.toString()) }
+            val code = conn.responseCode
+            if (code == 401) {
+                Log.w(TAG, "Responses request rejected HTTP 401")
+                return@withContext ModelReply.AuthRequired("ChatGPT rejected the session (HTTP 401). Sign in again in AI accounts.")
+            }
+            if (code != 200) {
+                val err = conn.errorStream?.bufferedReader()?.readText().orEmpty()
+                Log.w(TAG, "Responses request failed HTTP $code")
+                return@withContext ModelReply.Failed("ChatGPT HTTP $code: ${describeApiError(err)}")
+            }
+            val text = StringBuilder()
+            var completed = false
+            var finalText: String? = null
+            var failure: String? = null
+            conn.inputStream.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    if (!line.startsWith("data:")) continue
+                    val data = line.removePrefix("data:").trim()
+                    if (data.isEmpty() || data == "[DONE]") continue
+                    val event = try { JSONObject(data) } catch (e: Exception) { continue }
+                    when (event.optString("type")) {
+                        "response.output_text.delta" -> text.append(event.optString("delta"))
+                        "response.completed" -> {
+                            completed = true
+                            finalText = extractOutputText(event.optJSONObject("response"))
+                        }
+                        "response.failed" -> {
+                            val e = event.optJSONObject("response")?.optJSONObject("error")
+                            failure = if (e != null) "${e.optString("code")}: ${e.optString("message")}" else "response.failed"
+                        }
+                        "response.incomplete" -> failure = "response incomplete (" +
+                            (event.optJSONObject("response")?.optJSONObject("incomplete_details")?.optString("reason") ?: "unknown") + ")"
+                        "error" -> failure = event.optString("message").ifBlank { event.optString("code", "error") }
+                    }
+                }
+            }
+            if (failure != null) return@withContext ModelReply.Failed("ChatGPT: $failure")
+            if (!completed) return@withContext ModelReply.NetworkError("The ChatGPT stream ended before response.completed.")
+            val out = if (text.isNotEmpty()) text.toString() else finalText.orEmpty()
+            if (out.isBlank()) ModelReply.Failed("ChatGPT returned an empty reply.") else ModelReply.Text(out)
+        } catch (e: ChatGptAuthRejected) {
+            Log.w(TAG, "Model list rejected HTTP ${e.httpCode}")
+            ModelReply.AuthRequired("ChatGPT rejected the session (HTTP ${e.httpCode}). Sign in again in AI accounts.")
+        } catch (e: java.io.IOException) {
+            Log.w(TAG, "Network error during generation: ${e.javaClass.simpleName}")
+            ModelReply.NetworkError("Network error talking to ChatGPT (${e.javaClass.simpleName}). Check your connection and try again.")
+        }
+    }
+
+    private fun extractOutputText(response: JSONObject?): String? {
+        val output = response?.optJSONArray("output") ?: return null
+        val sb = StringBuilder()
+        for (i in 0 until output.length()) {
+            val content = output.optJSONObject(i)?.optJSONArray("content") ?: continue
+            for (j in 0 until content.length()) {
+                val part = content.optJSONObject(j) ?: continue
+                if (part.optString("type") == "output_text") sb.append(part.optString("text"))
+            }
+        }
+        return sb.toString().ifEmpty { null }
+    }
+
+    private fun describeApiError(body: String): String {
+        if (body.isBlank()) return "no details"
+        return try {
+            val o = JSONObject(body)
+            val e = o.optJSONObject("error")
+            when {
+                e != null -> listOf(e.optString("code"), e.optString("message")).filter { it.isNotBlank() }.joinToString(": ")
+                o.has("detail") -> o.optString("detail")
+                else -> body.take(300)
+            }
+        } catch (ignored: Exception) {
+            body.take(300)
         }
     }
 }

@@ -23,7 +23,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.*
@@ -316,7 +316,8 @@ fun AfCollapsingTopBar(
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     val c = AfTheme.colors
-    LargeTopAppBar(
+    // Medium (112dp) instead of Large (152dp): less empty space above the title.
+    MediumTopAppBar(
         title = {
             Text(title, style = AfTheme.typography.title, color = c.textPrimary)
         },
@@ -325,7 +326,7 @@ fun AfCollapsingTopBar(
         },
         actions = actions,
         scrollBehavior = scrollBehavior,
-        colors = TopAppBarDefaults.largeTopAppBarColors(
+        colors = TopAppBarDefaults.mediumTopAppBarColors(
             containerColor = c.background.copy(alpha = 0.92f),
             scrolledContainerColor = c.navSurface,
             titleContentColor = c.textPrimary,

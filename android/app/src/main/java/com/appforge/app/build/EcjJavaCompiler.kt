@@ -125,7 +125,9 @@ class EcjJavaCompiler(private val context: Context) {
             Log.e(TAG, "ECJ errors: $errors")
         }
         
-        val errorMessages = parseErrors(errors)
+        val errorMessages = parseEcjProblems(errors + "\n" + output, sourceDir)
+            .ifEmpty { parseErrors(errors) }
+            .ifEmpty { if (!success) listOf("ECJ reported errors but printed no details") else emptyList() }
         val warningMessages = parseWarnings(output)
         
         val classCount = outputDir.walkTopDown()
@@ -145,6 +147,15 @@ class EcjJavaCompiler(private val context: Context) {
         )
     }
     
+    /**
+     * ECJ batch output prints each problem as a block between "----------" lines, e.g.
+     * "1. ERROR in /abs/path/MainActivity.java (at line 5)\n\tfoo();\n\t^^^\nThe method foo() is undefined".
+     * Returns the ERROR blocks with the absolute source path stripped, so they can be shown to the
+     * user and sent back to the model for a fix.
+     */
+    private fun parseEcjProblems(text: String, sourceDir: File): List<String> =
+        parseEcjProblemBlocks(text, sourceDir.absolutePath)
+
     private fun parseErrors(output: String): List<String> {
         return output.lines()
             .filter { it.contains("error:", ignoreCase = true) || it.contains("Error:", ignoreCase = true) }
@@ -162,4 +173,23 @@ class EcjJavaCompiler(private val context: Context) {
     companion object {
         private const val TAG = "EcjJavaCompiler"
     }
+}
+
+/** Pure helper (unit-tested): extracts ECJ "ERROR in" blocks and makes paths relative. */
+internal fun parseEcjProblemBlocks(text: String, sourceRoot: String): List<String> {
+    val root = sourceRoot.trimEnd('/', '\\') + "/"
+    return text.split(Regex("(?m)^-{10,}\\s*$"))
+        .map { it.trim('\n', '\r') }
+        .filter { Regex("^\\s*\\d+\\.\\s+ERROR in ").containsMatchIn(it) }
+        .map { block ->
+            block.lines()
+                .filterNot { Regex("^\\d+ problems? \\(").containsMatchIn(it.trim()) }
+                .joinToString("\n")
+                .replace(root, "")
+                // ECJ may print a different spelling of the same dir (/data/data vs /data/user/0)
+                .replace(Regex("""(ERROR in )\S*?[/\\]src[/\\]main[/\\]java[/\\]"""), "$1")
+                .trimEnd()
+        }
+        .filter { it.isNotBlank() }
+        .take(50)
 }

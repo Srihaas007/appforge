@@ -8,6 +8,8 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.appforge.app.MainActivity
 import com.appforge.app.auth.AuthExchangeService
+import com.appforge.app.ai.generation.CodeGenModel
+import com.appforge.app.ai.generation.ModelReply
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,7 +30,7 @@ import java.net.URL
  * Flow mirrors ChatGPT: loopback → HTML deep-link return → foreground exchange
  * with retries inside a short dataSync foreground service.
  */
-class OpenRouterProvider(private val context: Context) : AiProvider {
+class OpenRouterProvider(private val context: Context) : AiProvider, CodeGenModel {
 
     companion object {
         private const val TAG = "AppForge-Auth"
@@ -208,7 +210,7 @@ class OpenRouterProvider(private val context: Context) : AiProvider {
         } finally {
             try {
                 server.stop()
-            } catch (_: Exception) {
+            } catch (ignored: Exception) {
             }
             loopbackServer = null
         }
@@ -578,6 +580,53 @@ class OpenRouterProvider(private val context: Context) : AiProvider {
                 }
                 put("tools", toolsArray)
             }
+        }
+    }
+
+    /** Code generation with the user's own OpenRouter key (OpenAI-compatible chat completions). Keys are never logged. */
+    override suspend fun complete(instructions: String, input: String): ModelReply = withContext(Dispatchers.IO) {
+        val apiKey = encryptedPrefs.getString(KEY_API_KEY, null)
+            ?: return@withContext ModelReply.AuthRequired("OpenRouter is not connected. Sign in in AI accounts.")
+        try {
+            val body = JSONObject().apply {
+                put("model", selectedModel)
+                put("stream", false)
+                put("messages", JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", instructions))
+                    .put(JSONObject().put("role", "user").put("content", input)))
+            }
+            val conn = (URL(CHAT_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 30_000
+                readTimeout = 240_000
+                setRequestProperty("Authorization", "Bearer $apiKey")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("HTTP-Referer", "https://appforge.app")
+                setRequestProperty("X-Title", "AppForge")
+                doOutput = true
+            }
+            conn.outputStream.bufferedWriter().use { it.write(body.toString()) }
+            val code = conn.responseCode
+            if (code == 401) {
+                Log.w(TAG, "OpenRouter generation rejected HTTP 401")
+                return@withContext ModelReply.AuthRequired("OpenRouter rejected the key (HTTP 401). Sign in again in AI accounts.")
+            }
+            if (code != 200) {
+                val err = conn.errorStream?.bufferedReader()?.readText().orEmpty()
+                val msg = try { JSONObject(err).optJSONObject("error")?.optString("message") } catch (ignored: Exception) { null }
+                Log.w(TAG, "OpenRouter generation failed HTTP $code")
+                return@withContext ModelReply.Failed("OpenRouter HTTP $code: ${msg ?: err.take(300).ifBlank { "no details" }}")
+            }
+            val resp = JSONObject(conn.inputStream.bufferedReader().readText())
+            resp.optJSONObject("error")?.let {
+                return@withContext ModelReply.Failed("OpenRouter: ${it.optString("message")}")
+            }
+            val text = resp.optJSONArray("choices")?.optJSONObject(0)
+                ?.optJSONObject("message")?.optString("content").orEmpty()
+            if (text.isBlank()) ModelReply.Failed("OpenRouter returned an empty reply.") else ModelReply.Text(text)
+        } catch (e: java.io.IOException) {
+            Log.w(TAG, "Network error during generation: ${e.javaClass.simpleName}")
+            ModelReply.NetworkError("Network error talking to OpenRouter (${e.javaClass.simpleName}). Check your connection and try again.")
         }
     }
 }
