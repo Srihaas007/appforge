@@ -70,6 +70,7 @@ import com.appforge.app.ui.theme.ThemeMode
 import com.appforge.app.ui.theme.ThemePreference
 import com.appforge.app.ui.viewmodel.MainViewModel
 import com.appforge.app.ui.viewmodel.UiState
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
@@ -91,6 +92,7 @@ object Routes {
     const val GENERATE = "generate"
     const val GEN_LOG = "generation_log"
     const val AI_MODEL = "ai_model"
+    const val KEY_BACKUP = "key_backup"
 }
 
 private data class TabItem(
@@ -182,6 +184,9 @@ fun AppRoot(
     }
 
     LaunchedEffect(openRouter, chatgpt) {
+        // A deep link can arrive on a cold start before NavHost has set its graph; navigating then
+        // throws ("Navigation graph has not been set"). Wait for the first back-stack entry.
+        navController.currentBackStackEntryFlow.first()
         AuthCallbackBus.events.collect { uri ->
             val key = "${uri.host}${uri.path}-${uri.query}"
             if (key in handledCallbacks) return@collect
@@ -245,6 +250,7 @@ fun AppRoot(
                             }
                         }
                     }
+                    "/keys" -> navController.navigate(Routes.KEY_BACKUP) { launchSingleTop = true }
                     "/app" -> {
                         // Ensure a demo project exists then open detail
                         val projects = (vm.uiState.value as? UiState.ProjectList)?.projects
@@ -436,8 +442,13 @@ fun AppRoot(
                     onOpenNotifications = { navController.navigate(Routes.NOTIFICATIONS) },
                     onOpenGenerationLog = { navController.navigate(Routes.GEN_LOG) },
                     contentPadding = padding,
-                    onOpenAiModel = { navController.navigate(Routes.AI_MODEL) }
+                    onOpenAiModel = { navController.navigate(Routes.AI_MODEL) },
+                    onOpenKeyBackup = { navController.navigate(Routes.KEY_BACKUP) }
                 )
+            }
+
+            composable(Routes.KEY_BACKUP) {
+                com.appforge.app.ui.settings.KeyBackupScreen(onBack = { navController.popBackStack() })
             }
 
             composable(Routes.AI_MODEL) {

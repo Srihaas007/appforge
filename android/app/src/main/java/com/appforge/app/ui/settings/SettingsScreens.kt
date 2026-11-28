@@ -42,7 +42,8 @@ fun SettingsScreen(
     onOpenNotifications: () -> Unit = {},
     onOpenGenerationLog: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(),
-    onOpenAiModel: () -> Unit = {}
+    onOpenAiModel: () -> Unit = {},
+    onOpenKeyBackup: () -> Unit = {}
 ) {
     val c = AfTheme.colors
     val s = AfTheme.spacing
@@ -99,6 +100,16 @@ fun SettingsScreen(
                     title = "Generation log",
                     subtitle = "Step-by-step log of app generation · copy for support",
                     onClick = onOpenGenerationLog
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            AfSectionTitle("Your apps")
+            AfGroup {
+                AfListRow(
+                    title = "Signing keys backup",
+                    subtitle = "Without a backup, uninstalling AppForge means your apps can't be updated",
+                    onClick = onOpenKeyBackup
                 )
             }
 
