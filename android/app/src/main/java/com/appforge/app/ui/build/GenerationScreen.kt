@@ -81,6 +81,11 @@ fun GenerationScreen(
                     color = if (failed) c.danger else if (state.phase == PipelinePhase.INSTALLING) c.success else c.textPrimary,
                     modifier = Modifier.testTag("pipeline_phase")
                 )
+                state.stepLabel?.let { label ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(label, style = AfTheme.typography.label, color = c.accent,
+                        modifier = Modifier.testTag("pipeline_step"))
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(state.stage, style = AfTheme.typography.body, color = c.textSecondary)
                 Spacer(Modifier.height(10.dp))
@@ -97,13 +102,19 @@ fun GenerationScreen(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Attempt ${state.attempt.coerceAtLeast(1)} of ${state.maxAttempts} · ${state.modelName}",
-                    style = AfTheme.typography.caption, color = c.textTertiary
+                    "Attempt ${state.attempt.coerceAtLeast(1)} of ${state.maxAttempts} · ${state.modelName}" +
+                        (state.modelChoice?.let { "\nModel: $it" } ?: ""),
+                    style = AfTheme.typography.caption, color = c.textTertiary,
+                    modifier = Modifier.testTag("pipeline_model")
                 )
+                state.notices.distinct().forEach { n ->
+                    Spacer(Modifier.height(6.dp))
+                    Text("ⓘ $n", style = AfTheme.typography.caption, color = c.warning)
+                }
                 if (state.isUpdate) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        (if (state.kind == "revert") "Restore" else "Update") +
+                        (when (state.kind) { "revert" -> "Restore"; "rebuild" -> "Rebuild"; else -> "Update" }) +
                             " · builds v${state.targetVersionCode} of ${state.packageName ?: state.appName} (same signing key)" +
                             (if (state.kind == "change") "\nChange: ${state.prompt.take(160)}" else ""),
                         style = AfTheme.typography.caption, color = c.textSecondary,

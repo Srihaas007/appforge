@@ -87,7 +87,7 @@ class GenerationService : Service() {
                             stopEverything()
                             return@collect
                         }
-                        val key = "${st!!.phase}|${st.stage}|${st.attempt}|${(st.progress * 20).toInt()}"
+                        val key = "${st!!.phase}|${st.stepIndex}|${st.stage}|${st.attempt}|${(st.progress * 20).toInt()}"
                         if (key != lastKey) {
                             lastKey = key
                             notifier.updateGenerationOngoing(buildNotification(st))
@@ -101,7 +101,7 @@ class GenerationService : Service() {
 
     private fun buildNotification(st: PipelineState?) = notifier.generationOngoing(
         title = if (st == null) "AppForge" else "${st.phase.label} ${st.appName}",
-        text = if (st == null) "Starting…" else "${st.stage} · attempt ${st.attempt}/${st.maxAttempts}",
+        text = if (st == null) "Starting…" else (st.stepLabel?.let { "$it · " } ?: "") + "${st.stage} · attempt ${st.attempt}/${st.maxAttempts}",
         progressPercent = ((st?.progress ?: 0f) * 100).toInt(),
         indeterminate = st == null || st.phase == PipelinePhase.GENERATING
     )

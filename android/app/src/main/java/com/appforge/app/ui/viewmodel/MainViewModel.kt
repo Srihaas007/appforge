@@ -2,6 +2,10 @@ package com.appforge.app.ui.viewmodel
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
+import com.appforge.app.ai.generation.GenLog
+import com.appforge.app.ai.generation.ImageInputs
+import com.appforge.app.project.AppConfigStore
 import android.content.pm.PackageManager
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -69,13 +73,29 @@ data class PipelineState(
     val projectId: String? = null,
     val packageName: String? = null,
     val apkReady: Boolean = false,
-    /** "create" (new app), "change" (Change this app) or "revert". */
+    /** "create" (new app), "change" (Change this app), "revert" or "rebuild". */
     val kind: String = "create",
     /** For kind == "change": the original app request (prompt holds the change request). */
     val originalPrompt: String? = null,
     /** versionCode the generated app gets when this run builds successfully. */
-    val targetVersionCode: Int = 1
+    val targetVersionCode: Int = 1,
+    /** Multi-step change (KRA-8): 0-based index of the running step, step count and its title. */
+    val stepIndex: Int? = null,
+    val stepCount: Int = 0,
+    val stepTitle: String? = null,
+    /** Remarks for the user (e.g. "images were not sent: the model has no vision"). */
+    val notices: List<String> = emptyList(),
+    /** e.g. "gpt-5.5 · strong (chess, 4 items)" — which model was used and why. */
+    val modelChoice: String? = null
 ) {
+    /** "Step 2 of 4: Evaluation bar" while a multi-step change runs, "Planning the change" while planning. */
+    val stepLabel: String?
+        get() = when {
+            stepIndex == null -> null
+            stepIndex < 0 -> "Planning the change"
+            else -> "Step ${stepIndex + 1} of $stepCount: ${stepTitle.orEmpty()}"
+        }
+
     val isUpdate: Boolean get() = kind != "create"
     val canFixWithAi: Boolean
         get() = phase == PipelinePhase.FAILED &&
@@ -118,10 +138,71 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startGeneration(prompt: String, model: CodeGenModel?) = runner.start(prompt, model)
 
+    /** New app with optional user name/icon (null = auto) and reference images. */
+    fun startGeneration(prompt: String, model: CodeGenModel?, name: String?, iconUri: Uri?, imageUris: List<Uri>) {
+        if (model != null) runner.preparing(prompt, name?.trim()?.takeIf { it.isNotEmpty() } ?: "New app", model.displayName, "create")
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val (icon, images) = withContext(Dispatchers.IO) {
+                iconUri?.let { ImageInputs.iconPng(ctx, it) } to ImageInputs.prepare(ctx, imageUris)
+            }
+            runner.start(prompt, model, NewAppOptions(name?.trim()?.takeIf { it.isNotEmpty() }, icon, images))
+        }
+    }
+
     /** "Change this app": runs in the background runner; installs as an update. */
     fun startChange(projectId: String, request: String, model: CodeGenModel?) = runner.startChange(projectId, request, model)
 
+    fun startChange(projectId: String, request: String, model: CodeGenModel?, imageUris: List<Uri>) {
+        if (imageUris.isEmpty()) return runner.startChange(projectId, request, model)
+        if (model != null) runner.preparing(request, projectManager.getProject(projectId)?.name ?: "App", model.displayName, "change", projectId)
+        viewModelScope.launch {
+            val images = withContext(Dispatchers.IO) { ImageInputs.prepare(getApplication(), imageUris) }
+            runner.startChange(projectId, request, model, images)
+        }
+    }
+
+    fun resumePlan(projectId: String, model: CodeGenModel?) = runner.resumePlan(projectId, model)
+    fun discardPlan(projectId: String) { runner.discardPlan(projectId); loadProjects() }
+
+    /**
+     * The user's own name and/or icon for an app (kept across AI changes; applied on the next
+     * build or update). [backToAuto] restores the AI's name and icon.
+     */
+    fun setAppIdentity(projectId: String, name: String?, iconUri: Uri?, backToAuto: Boolean = false) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val p = projectManager.getProject(projectId) ?: return@withContext
+                val store = AppConfigStore(projectManager.getProjectDir(projectId))
+                val cfg = store.load()
+                if (backToAuto) {
+                    store.clearCustomIcon()
+                    val auto = cfg.autoName ?: runner.history(projectId).list().firstOrNull()?.appName ?: p.name
+                    store.save(store.load().copy(nameOverride = null, customIcon = false, autoName = auto))
+                    projectManager.updateProject(p.copy(name = auto))
+                    GenLog.i("App identity: back to auto (name '$auto', AI icon) for ${p.packageName}")
+                    return@withContext
+                }
+                val clean = name?.trim()?.takeIf { it.isNotEmpty() }?.let { GenerationContract.sanitizeAppName(it, p.name) }
+                if (clean != null && clean != p.name) {
+                    store.save(store.load().copy(nameOverride = clean, autoName = cfg.autoName ?: p.name))
+                    projectManager.updateProject(p.copy(name = clean))
+                    GenLog.i("App identity: user name '$clean' for ${p.packageName}")
+                }
+                iconUri?.let { uri ->
+                    ImageInputs.iconPng(getApplication(), uri)?.let { png ->
+                        store.setCustomIcon(png)
+                        GenLog.i("App identity: user icon (${png.size / 1024} KB) for ${p.packageName}")
+                    }
+                }
+            }
+            loadProjects()
+        }
+    }
+
     fun revertTo(projectId: String, versionCode: Int) = runner.revert(projectId, versionCode)
+    /** Rebuild the current code (e.g. after changing the name/icon) and open the installer. */
+    fun rebuild(projectId: String) = runner.rebuild(projectId)
     fun fixWithAi() = runner.fixWithAi()
     fun retryGeneration() = runner.retry()
     /** Opens the system installer again (the user confirms; nothing installs silently). */
@@ -140,6 +221,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.value = UiState.Empty
                 } else {
                     val uiModels = projects.map { project ->
+                        val cfgStore = AppConfigStore(projectManager.getProjectDir(project.id))
+                        val cfg = cfgStore.load()
                         ProjectUiModel(
                             id = project.id,
                             name = project.name,
@@ -156,7 +239,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 com.appforge.app.ui.VersionUi(v.versionCode, v.timestamp, v.kind, v.prompt,
                                     runner.history(project.id).hasSnapshot(v.versionCode))
                             },
-                            icon = runner.history(project.id).icon()
+                            icon = runner.history(project.id).icon(),
+                            permissions = cfg.permissions,
+                            activities = cfg.activities,
+                            nameOverride = cfg.nameOverride,
+                            customIconPath = cfgStore.customIconFile.takeIf { cfg.customIcon && it.exists() }?.absolutePath,
+                            pendingPlan = runner.pendingPlan(project.id)?.let { pl ->
+                                val i = pl.nextIndex ?: 0
+                                "Step ${i + 1} of ${pl.steps.size}: ${pl.steps[i].title} (${pl.doneCount} done)"
+                            }
                         )
                     }
                     _uiState.value = UiState.ProjectList(uiModels)
