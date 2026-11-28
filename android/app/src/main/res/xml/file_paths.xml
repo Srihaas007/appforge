@@ -3,4 +3,6 @@
     <!-- For sharing generated APKs with the installer -->
     <files-path name="apks" path="builds/" />
     <cache-path name="temp" path="temp/" />
+    <!-- "Share app": a copy of the APK under a friendly name (App-Name-v3.apk) -->
+    <cache-path name="share" path="share/" />
 </paths>

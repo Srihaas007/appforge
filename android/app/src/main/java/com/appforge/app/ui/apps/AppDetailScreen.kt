@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import android.net.Uri
@@ -135,6 +136,12 @@ fun AppDetailScreen(
                         }
                     }
                 }
+            }
+
+            if (project.hasApk) {
+                Spacer(Modifier.height(16.dp))
+                AfSectionTitle("Share this app")
+                ShareAppCard(project)
             }
 
             project.pendingPlan?.let { pending ->
@@ -300,6 +307,69 @@ fun AppDetailScreen(
                 )
             }
             Spacer(Modifier.height(32.dp))
+        }
+    }
+}
+
+/**
+ * Sends this app's signed APK to another Android phone through the share sheet, or saves a copy
+ * to Downloads. The other phone installs it with its own installer (and its own confirmation).
+ */
+@Composable
+private fun ShareAppCard(project: ProjectUiModel) {
+    val c = AfTheme.colors
+    val context = LocalContext.current
+    var status by remember(project.id) { mutableStateOf<String?>(null) }
+    val apk = remember(project.id, project.versionCode) {
+        com.appforge.app.project.ProjectManager(context).getApkFile(project.id)?.takeIf { it.exists() }
+    }
+    val fileName = remember(project.name, project.versionCode) {
+        com.appforge.app.share.ApkSharer.shareFileName(project.name, project.versionCode)
+    }
+    AfCard(modifier = Modifier.testTag("share_card")) {
+        Text(
+            "Send $fileName" + (apk?.let { " (${"%.1f".format(it.length() / 1024.0 / 1024.0)} MB)" } ?: "") +
+                " to another Android phone with Quick Share, Bluetooth, a messaging app or Drive.",
+            style = AfTheme.typography.body, color = c.textPrimary
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "On the other phone, open the file and allow \"Install unknown apps\" for the app it came through " +
+                "(Files, Messages, Drive…). Android asks there before installing. Some apps, such as Gmail, block APK files.",
+            style = AfTheme.typography.caption, color = c.textSecondary
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AfButton(
+                onClick = {
+                    status = try {
+                        com.appforge.app.share.ApkSharer.share(context, apk!!, project.name, project.versionCode)
+                        null
+                    } catch (e: Exception) { "Couldn't share: ${e.message}" }
+                },
+                enabled = apk != null,
+                modifier = Modifier.testTag("share_apk")
+            ) { Text("Share", color = c.onAccent) }
+            if (com.appforge.app.share.ApkSharer.canSaveToDownloads()) {
+                AfButton(
+                    onClick = {
+                        status = try {
+                            "Saved to " + com.appforge.app.share.ApkSharer.saveToDownloads(context, apk!!, project.name, project.versionCode)
+                        } catch (e: Exception) { "Couldn't save: ${e.message}" }
+                    },
+                    variant = AfButtonVariant.Secondary,
+                    enabled = apk != null,
+                    modifier = Modifier.testTag("save_apk")
+                ) { Text("Save to Downloads", color = c.textPrimary) }
+            }
+        }
+        status?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, style = AfTheme.typography.caption, color = c.textSecondary, modifier = Modifier.testTag("share_status"))
+        }
+        if (apk == null) {
+            Spacer(Modifier.height(8.dp))
+            Text("The APK file is missing; rebuild the app first.", style = AfTheme.typography.caption, color = c.textSecondary)
         }
     }
 }
