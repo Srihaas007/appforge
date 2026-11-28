@@ -14,7 +14,15 @@ data class ProjectUiModel(
     val originalPrompt: String = "",
     /** Newest first. */
     val versions: List<VersionUi> = emptyList(),
-    val icon: com.appforge.app.ai.generation.IconSpec? = null
+    val icon: com.appforge.app.ai.generation.IconSpec? = null,
+    /** Short permission names really declared in this app's manifest (from app.json). */
+    val permissions: List<String> = emptyList(),
+    val activities: List<String> = emptyList(),
+    /** The user's own name (null = AI name) and custom icon file (null = AI icon). */
+    val nameOverride: String? = null,
+    val customIconPath: String? = null,
+    /** An unfinished multi-step change, e.g. "Step 3 of 4: Evaluation bar (2 done)". */
+    val pendingPlan: String? = null
 )
 
 data class VersionUi(

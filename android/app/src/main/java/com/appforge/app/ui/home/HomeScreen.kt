@@ -28,6 +28,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.appforge.app.ui.ProjectUiModel
 import com.appforge.app.ui.components.*
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.testTag
 import com.appforge.app.ui.theme.AfTheme
 import com.appforge.app.ui.viewmodel.UiState
 
@@ -50,12 +52,19 @@ fun HomeScreen(
     onInstallProject: (String) -> Unit,
     onLaunchProject: (String) -> Unit,
     onArchiveProject: (String) -> Unit,
-    contentPadding: PaddingValues = PaddingValues()
+    contentPadding: PaddingValues = PaddingValues(),
+    /** Build with the user's own name / icon (null = auto) and reference images. */
+    onBuildWithOptions: ((prompt: String, name: String?, icon: android.net.Uri?, images: List<android.net.Uri>) -> Unit)? = null
 ) {
     val c = AfTheme.colors
     val s = AfTheme.spacing
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var prompt by remember { mutableStateOf("") }
+    var showOptions by remember { mutableStateOf(false) }
+    var userName by remember { mutableStateOf("") }
+    var userIcon by remember { mutableStateOf<android.net.Uri?>(null) }
+    var refImages by remember { mutableStateOf(listOf<android.net.Uri>()) }
+    val pickIcon = rememberIconPicker { userIcon = it }
 
     Column(
         modifier = Modifier
@@ -149,9 +158,48 @@ fun HomeScreen(
                                         )
                                     }
                                 }
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    if (showOptions) "Hide name, icon & reference ▲" else "Name, icon & reference (optional, Auto by default) ▼",
+                                    style = AfTheme.typography.caption, color = c.accent,
+                                    modifier = Modifier.clickable { showOptions = !showOptions }.padding(vertical = 4.dp).testTag("home_options")
+                                )
+                                if (showOptions) {
+                                    Spacer(Modifier.height(6.dp))
+                                    BasicTextField(
+                                        value = userName,
+                                        onValueChange = { userName = it.take(30) },
+                                        singleLine = true,
+                                        textStyle = AfTheme.typography.body.copy(color = c.textPrimary),
+                                        cursorBrush = SolidColor(c.accent),
+                                        modifier = Modifier.fillMaxWidth().clip(AfTheme.shapes.md)
+                                            .background(c.background.copy(alpha = 0.4f)).border(1.dp, c.border, AfTheme.shapes.md)
+                                            .padding(12.dp).testTag("home_name"),
+                                        decorationBox = { inner ->
+                                            if (userName.isEmpty()) Text("App name: Auto (the AI picks one)", style = AfTheme.typography.body, color = c.textTertiary)
+                                            inner()
+                                        }
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        AfButton(onClick = pickIcon, variant = AfButtonVariant.Tonal, modifier = Modifier.testTag("home_icon")) {
+                                            Text(if (userIcon == null) "Icon: Auto · choose image" else "Change icon image")
+                                        }
+                                        userIcon?.let { u -> UriThumb(u, 44) }
+                                        if (userIcon != null) Text("Auto", style = AfTheme.typography.caption, color = c.accent,
+                                            modifier = Modifier.clickable { userIcon = null }.padding(6.dp))
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    ReferenceImagesPicker(refImages, { refImages = it })
+                                }
                                 Spacer(Modifier.height(12.dp))
                                 AfButton(
-                                    onClick = { onBuildPrompt(prompt.trim()) },
+                                    onClick = {
+                                        val h = onBuildWithOptions
+                                        if (h != null && (userName.isNotBlank() || userIcon != null || refImages.isNotEmpty()))
+                                            h(prompt.trim(), userName.trim().ifBlank { null }, userIcon, refImages)
+                                        else onBuildPrompt(prompt.trim())
+                                    },
                                     enabled = prompt.isNotBlank(),
                                     block = true
                                 ) {

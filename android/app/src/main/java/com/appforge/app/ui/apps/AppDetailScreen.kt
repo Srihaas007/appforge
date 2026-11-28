@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.net.Uri
 import com.appforge.app.build.IconRenderer
 import com.appforge.app.ui.ProjectUiModel
 import com.appforge.app.ui.components.*
@@ -39,11 +40,24 @@ fun AppDetailScreen(
     /** Rebuild an earlier version's code as a new version. */
     onRevert: (Int) -> Unit = {},
     aiConnected: Boolean = true,
-    busy: Boolean = false
+    busy: Boolean = false,
+    /** Change with screenshot references (Photo Picker URIs). */
+    onChangeWithImages: ((String, List<Uri>) -> Unit)? = null,
+    /** The user's own name / icon (null = unchanged); backToAuto restores the AI's. */
+    onSetIdentity: (name: String?, icon: Uri?, backToAuto: Boolean) -> Unit = { _, _, _ -> },
+    onResumePlan: () -> Unit = {},
+    onDiscardPlan: () -> Unit = {},
+    prefill: String? = null,
+    onPrefillUsed: () -> Unit = {}
 ) {
     val c = AfTheme.colors
     val s = AfTheme.spacing
     var change by rememberSaveable(project.id) { mutableStateOf("") }
+    var refImages by remember(project.id) { mutableStateOf(listOf<Uri>()) }
+    var nameEdit by rememberSaveable(project.id, project.name) { mutableStateOf(project.name) }
+    var pickedIcon by remember(project.id) { mutableStateOf<Uri?>(null) }
+    val pickIcon = rememberIconPicker { pickedIcon = it }
+    LaunchedEffect(prefill) { if (prefill != null) { change = prefill; onPrefillUsed() } }
 
     Column(
         modifier = Modifier
@@ -66,7 +80,16 @@ fun AppDetailScreen(
         ) {
             AfCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    project.icon?.let { spec ->
+                    val custom = project.customIconPath
+                    if (custom != null) {
+                        val bmp = remember(custom, project.versionCode) {
+                            runCatching { IconRenderer.customPreview(java.io.File(custom).readBytes(), 144)?.asImageBitmap() }.getOrNull()
+                        }
+                        bmp?.let {
+                            Image(it, contentDescription = "App icon (yours)", modifier = Modifier.size(56.dp))
+                            Spacer(Modifier.width(12.dp))
+                        }
+                    } else project.icon?.let { spec ->
                         val bmp = remember(spec) { IconRenderer.legacy(spec, 144).asImageBitmap() }
                         Image(bmp, contentDescription = "App icon", modifier = Modifier.size(56.dp))
                         Spacer(Modifier.width(12.dp))
@@ -114,6 +137,26 @@ fun AppDetailScreen(
                 }
             }
 
+            project.pendingPlan?.let { pending ->
+                Spacer(Modifier.height(16.dp))
+                AfSectionTitle("Unfinished change")
+                AfCard(modifier = Modifier.testTag("pending_plan")) {
+                    Text("A multi-step change stopped before it finished. The finished steps are kept.",
+                        style = AfTheme.typography.caption, color = c.textSecondary)
+                    Spacer(Modifier.height(6.dp))
+                    Text("Next: $pending", style = AfTheme.typography.body, color = c.textPrimary)
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AfButton(onClick = onResumePlan, enabled = !busy && aiConnected, modifier = Modifier.testTag("resume_plan")) {
+                            Text("Resume", color = c.onAccent)
+                        }
+                        AfButton(onClick = onDiscardPlan, variant = AfButtonVariant.Secondary, enabled = !busy) {
+                            Text("Discard", color = c.textPrimary)
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.height(16.dp))
             AfSectionTitle("Change this app")
             AfCard {
@@ -144,9 +187,16 @@ fun AppDetailScreen(
                         inner()
                     }
                 )
+                Spacer(Modifier.height(10.dp))
+                ReferenceImagesPicker(refImages, { refImages = it }, enabled = !busy)
                 Spacer(Modifier.height(12.dp))
                 AfButton(
-                    onClick = { onChange(change.trim()) },
+                    onClick = {
+                        val h = onChangeWithImages
+                        if (h != null && refImages.isNotEmpty()) h(change.trim(), refImages) else onChange(change.trim())
+                        refImages = emptyList()
+                        change = ""
+                    },
                     enabled = change.isNotBlank() && !busy,
                     block = true,
                     modifier = Modifier.testTag("change_apply")
@@ -196,12 +246,57 @@ fun AppDetailScreen(
             }
 
             Spacer(Modifier.height(16.dp))
+            AfSectionTitle("Name & icon")
+            AfCard(modifier = Modifier.testTag("identity_card")) {
+                Text(
+                    (if (project.nameOverride == null && project.customIconPath == null) "Auto: the AI picks the name and draws the icon. "
+                    else "Yours: kept across AI changes. ") + "Changes apply on the next build or update.",
+                    style = AfTheme.typography.caption, color = c.textSecondary
+                )
+                Spacer(Modifier.height(8.dp))
+                BasicTextField(
+                    value = nameEdit,
+                    onValueChange = { nameEdit = it.take(30) },
+                    singleLine = true,
+                    textStyle = AfTheme.typography.body.copy(color = c.textPrimary),
+                    cursorBrush = SolidColor(c.accent),
+                    modifier = Modifier.fillMaxWidth().clip(AfTheme.shapes.md)
+                        .background(c.background.copy(alpha = 0.4f)).border(1.dp, c.border, AfTheme.shapes.md)
+                        .padding(12.dp).testTag("identity_name")
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AfButton(onClick = pickIcon, variant = AfButtonVariant.Tonal, enabled = !busy, modifier = Modifier.testTag("identity_pick_icon")) {
+                        Text(if (pickedIcon == null) "Choose icon image" else "Change image")
+                    }
+                    pickedIcon?.let { UriThumb(it, 44) }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val dirty = (nameEdit.isNotBlank() && nameEdit.trim() != project.name) || pickedIcon != null
+                    AfButton(
+                        onClick = {
+                            onSetIdentity(nameEdit.trim().takeIf { it != project.name && it.isNotBlank() }, pickedIcon, false)
+                            pickedIcon = null
+                        },
+                        enabled = dirty && !busy, modifier = Modifier.testTag("identity_save")
+                    ) { Text("Save", color = if (dirty && !busy) c.onAccent else c.textTertiary) }
+                    if (project.nameOverride != null || project.customIconPath != null) {
+                        AfButton(onClick = { pickedIcon = null; onSetIdentity(null, null, true) }, variant = AfButtonVariant.Secondary,
+                            enabled = !busy, modifier = Modifier.testTag("identity_auto")) { Text("Back to auto", color = c.textPrimary) }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
             AfSectionTitle("Permissions")
             AfGroup {
                 AfListRow(
-                    title = "Permission summary",
-                    subtitle = "Review what this generated app will request",
-                    onClick = onReviewPermissions
+                    title = if (project.permissions.isEmpty()) "No permissions" else project.permissions.joinToString(", "),
+                    subtitle = "Declared in this app's manifest · tap to review" +
+                        (if (project.activities.isEmpty()) "" else "\nScreens: MainActivity, " + project.activities.joinToString(", ")),
+                    onClick = onReviewPermissions,
+                    modifier = Modifier.testTag("permissions_row")
                 )
             }
             Spacer(Modifier.height(32.dp))

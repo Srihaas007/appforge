@@ -90,6 +90,7 @@ object Routes {
     const val BUILD = "build"
     const val GENERATE = "generate"
     const val GEN_LOG = "generation_log"
+    const val AI_MODEL = "ai_model"
 }
 
 private data class TabItem(
@@ -163,6 +164,7 @@ fun AppRoot(
         mutableStateOf<GeneratedAppPermissionReviewer.ReviewResult?>(null)
     }
     var selectedProjectId by remember { mutableStateOf<String?>(null) }
+    var debugPrefill by remember { mutableStateOf<String?>(null) }
     var buildLog by remember { mutableStateOf(listOf<String>()) }
 
     val handledCallbacks = remember { mutableSetOf<String>() }
@@ -209,6 +211,16 @@ fun AppRoot(
                             "Signing…"
                         )
                         navController.navigate(Routes.BUILD) { launchSingleTop = true }
+                    }
+                    "/prefill" -> {
+                        // DEBUG BUILDS ONLY (test tooling): opens an app's detail screen with the
+                        // "Change this app" text filled in (adb can't type non-ASCII text). Nothing is sent.
+                        val debuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                        val pid = uri.getQueryParameter("project")
+                        if (debuggable && pid != null) {
+                            debugPrefill = uri.getQueryParameter("text")
+                            navController.navigate("app/$pid") { launchSingleTop = true }
+                        }
                     }
                     "/sample-generate" -> {
                         // DEBUG BUILDS ONLY: runs the real validate -> write -> on-device build ->
@@ -338,6 +350,15 @@ fun AppRoot(
                             navController.navigate(Routes.GENERATE) { launchSingleTop = true }
                         }
                     },
+                    onBuildWithOptions = { prompt, name, icon, images ->
+                        if (codeGenModel == null) {
+                            navController.navigate(Routes.AI_ACCOUNTS)
+                        } else {
+                            vm.startGeneration(prompt, codeGenModel, name, icon, images)
+                            askForNotifications()
+                            navController.navigate(Routes.GENERATE) { launchSingleTop = true }
+                        }
+                    },
                     onOpenProject = { id ->
                         selectedProjectId = id
                         navController.navigate("app/$id")
@@ -414,7 +435,16 @@ fun AppRoot(
                     onOpenHostPermissions = { navController.navigate(Routes.HOST_PERMISSIONS) },
                     onOpenNotifications = { navController.navigate(Routes.NOTIFICATIONS) },
                     onOpenGenerationLog = { navController.navigate(Routes.GEN_LOG) },
-                    contentPadding = padding
+                    contentPadding = padding,
+                    onOpenAiModel = { navController.navigate(Routes.AI_MODEL) }
+                )
+            }
+
+            composable(Routes.AI_MODEL) {
+                com.appforge.app.ui.settings.AiModelScreen(
+                    chatGpt = chatgpt?.takeIf { chatgptAuth is AuthState.Authenticated },
+                    openRouterModel = openRouter?.takeIf { openRouterAuth is AuthState.Authenticated }?.getModel(),
+                    onBack = { navController.popBackStack() }
                 )
             }
 
@@ -532,7 +562,10 @@ fun AppRoot(
                     AppDetailScreen(
                         project = project,
                         onInstall = { vm.installProject(project.id) },
-                        onUpdate = { vm.buildProject(project.id) },
+                        onUpdate = {
+                            vm.rebuild(project.id)
+                            navController.navigate(Routes.GENERATE) { launchSingleTop = true }
+                        },
                         onOpen = { vm.launchApp(project.packageName) },
                         onBuild = {
                             if (!aiConnected) navController.navigate(Routes.AI_ACCOUNTS)
@@ -542,16 +575,33 @@ fun AppRoot(
                             }
                         },
                         onReviewPermissions = {
+                            // The permissions this app's manifest REALLY declares (app.json → manifest).
+                            val perms = project.permissions.mapNotNull { com.appforge.app.ai.generation.GenerationContract.ALLOWED_PERMISSIONS[it] }
                             pendingReview = GeneratedAppPermissionReviewer().reviewManifestText(
-                                """
-                                <manifest>
-                                  <uses-permission android:name="android.permission.INTERNET"/>
-                                  <uses-permission android:name="android.permission.CAMERA"/>
-                                </manifest>
-                                """.trimIndent()
+                                "<manifest>\n" + perms.joinToString("") { "  <uses-permission android:name=\"$it\"/>\n" } + "</manifest>"
                             )
                             navController.navigate(Routes.PERMISSION_REVIEW)
                         },
+                        onChangeWithImages = { request, images ->
+                            if (codeGenModel == null) navController.navigate(Routes.AI_ACCOUNTS)
+                            else {
+                                vm.startChange(project.id, request, codeGenModel, images)
+                                askForNotifications()
+                                navController.navigate(Routes.GENERATE) { launchSingleTop = true }
+                            }
+                        },
+                        onSetIdentity = { name, icon, auto -> vm.setAppIdentity(project.id, name, icon, auto) },
+                        onResumePlan = {
+                            if (codeGenModel == null) navController.navigate(Routes.AI_ACCOUNTS)
+                            else {
+                                vm.resumePlan(project.id, codeGenModel)
+                                askForNotifications()
+                                navController.navigate(Routes.GENERATE) { launchSingleTop = true }
+                            }
+                        },
+                        onDiscardPlan = { vm.discardPlan(project.id) },
+                        prefill = debugPrefill,
+                        onPrefillUsed = { debugPrefill = null },
                         onBack = { navController.popBackStack() },
                         onChange = { request ->
                             if (codeGenModel == null) navController.navigate(Routes.AI_ACCOUNTS)
