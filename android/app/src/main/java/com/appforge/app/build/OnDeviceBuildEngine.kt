@@ -130,13 +130,21 @@ class OnDeviceBuildEngine(private val context: Context) : BuildEngine {
             // Launcher icon: the project's icon spec (from the model) or one derived from the name.
             val iconSpec = com.appforge.app.project.ProjectHistory(projectDir).icon()
                 ?: com.appforge.app.ai.generation.IconSpec.fallback(project.name)
+            val configStore = com.appforge.app.project.AppConfigStore(projectDir)
+            val appConfig = configStore.load()
+            val customIcon = configStore.customIconPng()
             val iconPngs = try {
-                IconRenderer.renderAll(iconSpec)
+                if (customIcon != null) IconRenderer.renderCustom(customIcon) else IconRenderer.renderAll(iconSpec)
             } catch (e: Exception) {
                 Log.w(TAG, "Icon rendering failed; packaging without an icon", e)
                 null
             }
-            com.appforge.app.ai.generation.GenLog.i("Packaging ${project.packageName} versionCode=${project.versionCode} versionName=${project.versionName} icon='${iconSpec.glyph}' ${iconSpec.background}")
+            val permissions = appConfig.permissions.mapNotNull { com.appforge.app.ai.generation.GenerationContract.ALLOWED_PERMISSIONS[it] }
+            com.appforge.app.ai.generation.GenLog.i("Packaging ${project.packageName} versionCode=${project.versionCode} versionName=${project.versionName} " +
+                "label='${project.name}'${if (appConfig.nameOverride != null) " (user name)" else ""} " +
+                (if (customIcon != null) "icon=custom image (${customIcon.size} bytes)" else "icon='${iconSpec.glyph}' ${iconSpec.background}") +
+                " permissions=${appConfig.permissions.ifEmpty { listOf("none") }.joinToString(",")}" +
+                " activities=${(listOf("MainActivity") + appConfig.activities).joinToString(",")}")
 
             val packResult = apkPackager.packageApk(
                 manifestFile = manifestFile,
@@ -146,7 +154,10 @@ class OnDeviceBuildEngine(private val context: Context) : BuildEngine {
                 packageName = project.packageName,
                 versionCode = project.versionCode,
                 versionName = project.versionName,
-                iconPngs = iconPngs
+                iconPngs = iconPngs,
+                appLabel = project.name,
+                permissions = permissions,
+                extraActivities = appConfig.activities
             )
             
             stages.add(BuildStageResult(

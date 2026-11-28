@@ -30,6 +30,87 @@ object IconRenderer {
         return out
     }
 
+    /**
+     * The user's own icon image (any size; center-cropped to a square): the adaptive foreground
+     * holds the image inside the 66/108 safe zone on a background of its edge color, and the legacy
+     * icon is the image full-bleed in a rounded square.
+     */
+    fun renderCustom(png: ByteArray): Map<String, ByteArray> {
+        val src = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size)
+            ?: throw IllegalArgumentException("Unreadable icon image")
+        val square = centerCropSquare(src)
+        val edge = edgeColor(square)
+        val out = LinkedHashMap<String, ByteArray>()
+        for ((q, d) in ArscEncoder.ICON_DENSITIES) {
+            val layer = ArscEncoder.layerPx(d)
+            out[ArscEncoder.pngPath(q, ArscEncoder.ICON_BG)] = png(solid(edge, layer))
+            out[ArscEncoder.pngPath(q, ArscEncoder.ICON_FG)] = png(inset(square, layer, SAFE_ZONE))
+            out[ArscEncoder.pngPath(q, ArscEncoder.ICON)] = png(roundedImage(square, ArscEncoder.legacyPx(d)))
+        }
+        if (square !== src) square.recycle()
+        src.recycle()
+        return out
+    }
+
+    /** The custom image as the app's in-app preview (rounded square). */
+    fun customPreview(png: ByteArray, size: Int): Bitmap? {
+        val src = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size) ?: return null
+        return roundedImage(centerCropSquare(src), size)
+    }
+
+    /** Adaptive icons show the middle 66 of 108 dp for sure; keep the image inside it. */
+    const val SAFE_ZONE = 66f / 108f
+
+    fun centerCropSquare(src: Bitmap): Bitmap {
+        val side = minOf(src.width, src.height)
+        if (src.width == src.height) return src
+        return Bitmap.createBitmap(src, (src.width - side) / 2, (src.height - side) / 2, side, side)
+    }
+
+    private fun edgeColor(b: Bitmap): Int {
+        var r = 0L; var g = 0L; var bl = 0L; var n = 0
+        val step = maxOf(1, b.width / 16)
+        for (i in 0 until b.width step step) for (y in intArrayOf(0, b.height - 1)) {
+            val c = b.getPixel(i, y); r += Color.red(c); g += Color.green(c); bl += Color.blue(c); n++
+        }
+        for (i in 0 until b.height step step) for (x in intArrayOf(0, b.width - 1)) {
+            val c = b.getPixel(x, i); r += Color.red(c); g += Color.green(c); bl += Color.blue(c); n++
+        }
+        return if (n == 0) Color.WHITE else Color.rgb((r / n).toInt(), (g / n).toInt(), (bl / n).toInt())
+    }
+
+    private fun solid(color: Int, size: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(color)
+        return bmp
+    }
+
+    private fun inset(square: Bitmap, size: Int, fraction: Float): Bitmap {
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val side = size * fraction
+        val off = (size - side) / 2f
+        Canvas(bmp).drawBitmap(square, null, RectF(off, off, off + side, off + side), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        return bmp
+    }
+
+    private fun roundedImage(square: Bitmap, size: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val inset = size * 0.04f
+        val r = size * 0.22f
+        val rect = RectF(inset, inset, size - inset, size - inset)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        paint.shader = android.graphics.BitmapShader(square, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+            setLocalMatrix(android.graphics.Matrix().apply {
+                val scale = rect.width() / square.width
+                setScale(scale, scale)
+                postTranslate(rect.left, rect.top)
+            })
+        }
+        canvas.drawRoundRect(rect, r, r, paint)
+        return bmp
+    }
+
     private fun colors(spec: IconSpec): IntArray {
         val a = Color.parseColor(spec.background)
         val b = spec.background2?.let { Color.parseColor(it) } ?: shade(a, 0.78f)

@@ -457,4 +457,102 @@ public final class UiKit {
     public static double luminance(int c) {
         return (0.2126 * Color.red(c) + 0.7152 * Color.green(c) + 0.0722 * Color.blue(c)) / 255.0;
     }
+
+    // ------------------------------------------------------------------ capabilities (v0.1.9)
+    // Permissions must ALSO be declared in the reply's "permissions" list, or the call fails.
+
+    /** True when [permission] (e.g. android.Manifest.permission.CAMERA) is granted. */
+    public static boolean hasPermission(Context c, String permission) {
+        return c.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    /**
+     * Asks for a runtime permission (CAMERA, RECORD_AUDIO). The answer arrives in the activity's
+     * onRequestPermissionsResult(requestCode, permissions, grantResults). Returns true if already granted.
+     */
+    public static boolean requestPermission(Activity a, String permission, int requestCode) {
+        if (hasPermission(a, permission)) return true;
+        a.requestPermissions(new String[] { permission }, requestCode);
+        return false;
+    }
+
+    /** Callback for [httpGet]: exactly one of body / error is non-null. Runs on the main thread. */
+    public interface HttpCallback { void done(int code, String body, String error); }
+
+    /**
+     * GET [url] on a background thread (needs "INTERNET" in "permissions"); [cb] runs on the main
+     * thread. Use https URLs. Parse JSON bodies with org.json.JSONObject / JSONArray.
+     */
+    public static void httpGet(final String url, final HttpCallback cb) {
+        final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        new Thread(new Runnable() { @Override public void run() {
+            int code = -1; String body = null; String error = null;
+            java.net.HttpURLConnection conn = null;
+            try {
+                conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(20000);
+                conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+                code = conn.getResponseCode();
+                java.io.InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                StringBuilder sb = new StringBuilder();
+                if (in != null) {
+                    java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(in, "UTF-8"));
+                    String line;
+                    while ((line = r.readLine()) != null) sb.append(line).append('\n');
+                    r.close();
+                }
+                if (code >= 200 && code < 300) body = sb.toString(); else error = "HTTP " + code;
+            } catch (Exception e) {
+                error = e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+            final int fc = code; final String fb = body; final String fe = error;
+            main.post(new Runnable() { @Override public void run() { cb.done(fc, fb, fe); } });
+        }}).start();
+    }
+
+    /** True when the device has a network connection (needs "ACCESS_NETWORK_STATE"). */
+    public static boolean isOnline(Context c) {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
+            android.net.Network n = cm.getActiveNetwork();
+            return n != null && cm.getNetworkCapabilities(n) != null;
+        } catch (Exception e) { return false; }
+    }
+
+    /**
+     * Opens the camera app to take a photo (if "CAMERA" is declared, call requestPermission first).
+     * The photo arrives in onActivityResult(requestCode, RESULT_OK, data): use [photoFromResult].
+     */
+    public static boolean capturePhoto(Activity a, int requestCode) {
+        try {
+            a.startActivityForResult(new android.content.Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE), requestCode);
+            return true;
+        } catch (Exception e) {
+            android.widget.Toast.makeText(a, "No camera app available", android.widget.Toast.LENGTH_SHORT).show();
+            return false;
+        }
+    }
+
+    /** The thumbnail bitmap from a capturePhoto result, or null. */
+    public static android.graphics.Bitmap photoFromResult(android.content.Intent data) {
+        if (data == null || data.getExtras() == null) return null;
+        Object o = data.getExtras().get("data");
+        return o instanceof android.graphics.Bitmap ? (android.graphics.Bitmap) o : null;
+    }
+
+    /** Short vibration (needs "VIBRATE"). */
+    public static void vibrate(Context c, int ms) {
+        try {
+            android.os.Vibrator v = (android.os.Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);
+            if (v != null) v.vibrate(android.os.VibrationEffect.createOneShot(ms, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+        } catch (Exception ignored) {}
+    }
+
+    /** Starts another Activity of this app (it must be listed in the reply's "activities"). */
+    public static void open(Activity from, Class<? extends Activity> target) {
+        from.startActivity(new android.content.Intent(from, target));
+    }
 }

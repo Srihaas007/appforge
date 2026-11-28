@@ -53,7 +53,7 @@ class ProjectHistory(private val projectDir: File) {
 
     /** Records [version] and snapshots [files] (UiKit.java excluded). Keeps the newest [MAX_SNAPSHOTS]. */
     fun record(version: AppVersion, files: List<GeneratedFile>): AppVersion {
-        val modelFiles = files.filter { it.path != GenerationContract.UI_KIT_FILE }
+        val modelFiles = files.filter { !GenerationContract.isProvided(it.path) }
         val snap = File(dir, "v${version.versionCode}")
         snap.deleteRecursively()
         snap.mkdirs()

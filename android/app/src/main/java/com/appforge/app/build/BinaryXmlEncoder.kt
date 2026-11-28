@@ -56,7 +56,11 @@ object BinaryXmlEncoder {
         activityName: String,
         /** Resource id of the launcher icon in the APK's resources.arsc, or null for none. */
         iconResId: Int? = null,
-        themeResId: Int = THEME_MATERIAL_LIGHT
+        themeResId: Int = THEME_MATERIAL_LIGHT,
+        /** Full manifest names, e.g. android.permission.INTERNET (already allowlisted by the caller). */
+        permissions: List<String> = emptyList(),
+        /** Fully-qualified extra Activity class names (not exported, no intent filters). */
+        extraActivities: List<String> = emptyList()
     ): ByteArray {
         // Build string pool with specific ordering:
         // First: attribute names that map to resource IDs
@@ -89,7 +93,7 @@ object BinaryXmlEncoder {
             activityName,                          // 15 - activity name value
             "android.intent.action.MAIN",          // 16 - action value
             "android.intent.category.LAUNCHER"     // 17 - category value
-        )
+        ) + permissions + extraActivities
         
         val elementStrings = listOf(
             "",                 // 18 - empty (for no namespace in element)
@@ -99,7 +103,8 @@ object BinaryXmlEncoder {
             "activity",         // 22
             "intent-filter",    // 23
             "action",           // 24
-            "category"          // 25
+            "category",         // 25
+            "uses-permission"   // 26
         )
         
         val allStrings = attrStrings + valueStrings + elementStrings
@@ -124,6 +129,9 @@ object BinaryXmlEncoder {
         val intentFilterIdx = e0 + 5
         val actionIdx = e0 + 6
         val categoryIdx = e0 + 7
+        val usesPermissionIdx = e0 + 8
+        val permissionValueIdx = { i: Int -> launcherCategoryValueIdx + 1 + i }
+        val extraActivityValueIdx = { i: Int -> launcherCategoryValueIdx + 1 + permissions.size + i }
         
         // Attribute name indices
         val versionCodeIdx = 0
@@ -161,6 +169,14 @@ object BinaryXmlEncoder {
             Attr(nsUriIdx, targetSdkVersionIdx, -1, TYPE_INT_DEC, targetSdk)
         ))
         writeEndTag(body, -1, usesSdkIdx)
+
+        // <uses-permission android:name="..."/> for each declared permission
+        permissions.indices.forEach { i ->
+            writeStartTag(body, -1, usesPermissionIdx, listOf(
+                Attr(nsUriIdx, nameIdx, permissionValueIdx(i), TYPE_STRING, permissionValueIdx(i))
+            ))
+            writeEndTag(body, -1, usesPermissionIdx)
+        }
         
         // <application theme="..." label="..." icon="@mipmap/ic_launcher">
         // Attributes are sorted by resource id (theme 0x01010000 < label 0x01010001 < icon 0x01010002),
@@ -194,6 +210,15 @@ object BinaryXmlEncoder {
         
         writeEndTag(body, -1, intentFilterIdx)
         writeEndTag(body, -1, activityIdx)
+
+        // Extra Activities: <activity android:name="..." android:exported="false"/>
+        extraActivities.indices.forEach { i ->
+            writeStartTag(body, -1, activityIdx, listOf(
+                Attr(nsUriIdx, nameIdx, extraActivityValueIdx(i), TYPE_STRING, extraActivityValueIdx(i)),
+                Attr(nsUriIdx, exportedIdx, -1, TYPE_BOOLEAN, 0)
+            ))
+            writeEndTag(body, -1, activityIdx)
+        }
         writeEndTag(body, -1, applicationIdx)
         writeEndTag(body, -1, manifestIdx)
         

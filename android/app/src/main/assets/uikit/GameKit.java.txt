@@ -1,0 +1,277 @@
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RadialGradient;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.MotionEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Random;
+
+/**
+ * AppForge GameKit (added to every generated app by AppForge; do not edit or re-create it).
+ * No image or sound files exist in generated apps, so games DRAW their art in code and
+ * SYNTHESIZE their sounds:
+ *  - Sfx: GameKit.sfx(ctx).play("move" | "capture" | "castle" | "check" | "checkmate" | "win" | "lose" |
+ *    "click" | "coin" | "jump" | "hit" | "explosion" | "powerup"), or tone(hz, ms), or a custom
+ *    sequence with define(name, new float[][] {{startHz, endHz, ms, volume0to1, wave}}), wave:
+ *    GameKit.SINE / SQUARE / TRIANGLE / NOISE. Call GameKit.sfx(ctx).release() in onDestroy.
+ *  - 3D-looking art on a Canvas: sphere(..), shadow(..), fillShaded(path, color, bounds) (vertical
+ *    gradient + rim + gloss), lighten/darken(color, f), rimPaint(color, widthPx).
+ *  - GameView: a SurfaceView game loop (~60 fps) driving a GameKit.Game (update(dt), draw(canvas), touch(event)).
+ *  - later(ms, runnable): run on the main thread after a delay (e.g. a bot "thinking" 1-3 s).
+ */
+public final class GameKit {
+    private GameKit() {}
+
+    public static final int SINE = 0, SQUARE = 1, TRIANGLE = 2, NOISE = 3;
+    private static final int RATE = 22050;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static Sfx sfx;
+
+    /** Runs [r] on the main thread after [ms] milliseconds. */
+    public static void later(long ms, Runnable r) { MAIN.postDelayed(r, ms); }
+
+    public static Sfx sfx(Context c) {
+        if (sfx == null) sfx = new Sfx();
+        return sfx;
+    }
+
+    /** Synthesized sound effects (16-bit PCM through AudioTrack, no files, no permission). */
+    public static final class Sfx {
+        private final Map<String, float[][]> defs = new HashMap<String, float[][]>();
+        private final Map<String, AudioTrack> tracks = new HashMap<String, AudioTrack>();
+        private boolean muted;
+
+        Sfx() {
+            define("click", new float[][] {{1800, 1200, 25, 0.35f, TRIANGLE}});
+            define("move", new float[][] {{220, 140, 45, 0.6f, NOISE}, {180, 120, 60, 0.5f, TRIANGLE}});
+            define("capture", new float[][] {{300, 90, 70, 0.75f, NOISE}, {520, 260, 90, 0.5f, SQUARE}});
+            define("castle", new float[][] {{200, 140, 50, 0.6f, NOISE}, {0, 0, 60, 0, SINE}, {220, 150, 55, 0.6f, NOISE}});
+            define("check", new float[][] {{880, 880, 90, 0.45f, SQUARE}, {660, 660, 140, 0.4f, SQUARE}});
+            define("checkmate", new float[][] {{523, 523, 140, 0.5f, TRIANGLE}, {392, 392, 140, 0.5f, TRIANGLE},
+                {262, 262, 420, 0.55f, TRIANGLE}});
+            define("win", new float[][] {{523, 523, 110, 0.5f, TRIANGLE}, {659, 659, 110, 0.5f, TRIANGLE},
+                {784, 784, 110, 0.5f, TRIANGLE}, {1047, 1047, 380, 0.55f, TRIANGLE}});
+            define("lose", new float[][] {{392, 392, 180, 0.5f, SINE}, {330, 330, 180, 0.5f, SINE},
+                {262, 200, 520, 0.5f, SINE}});
+            define("coin", new float[][] {{988, 988, 70, 0.4f, SQUARE}, {1319, 1319, 220, 0.4f, SQUARE}});
+            define("jump", new float[][] {{300, 750, 160, 0.45f, SQUARE}});
+            define("hit", new float[][] {{400, 60, 120, 0.7f, NOISE}});
+            define("explosion", new float[][] {{600, 40, 600, 0.8f, NOISE}});
+            define("powerup", new float[][] {{400, 1200, 350, 0.45f, TRIANGLE}});
+        }
+
+        /** Defines (or replaces) a named sound: rows of {startHz, endHz, ms, volume, wave}. */
+        public void define(String name, float[][] notes) {
+            defs.put(name, notes);
+            AudioTrack old = tracks.remove(name);
+            if (old != null) old.release();
+        }
+
+        public void setMuted(boolean m) { muted = m; }
+        public boolean isMuted() { return muted; }
+
+        /** Plays a predefined or defined sound; unknown names play "click". */
+        public void play(String name) {
+            if (muted) return;
+            try {
+                AudioTrack t = tracks.get(name);
+                if (t == null) {
+                    float[][] d = defs.get(name);
+                    if (d == null) d = defs.get("click");
+                    t = build(render(d));
+                    tracks.put(name, t);
+                }
+                if (t.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) t.stop();
+                t.reloadStaticData();
+                t.play();
+            } catch (Exception ignored) {
+                // Sound is optional: never crash the game.
+            }
+        }
+
+        /** One-off tone. */
+        public void tone(float hz, int ms) {
+            if (muted) return;
+            try {
+                final AudioTrack t = build(render(new float[][] {{hz, hz, ms, 0.5f, SINE}}));
+                t.play();
+                later(ms + 200, new Runnable() { @Override public void run() { t.release(); } });
+            } catch (Exception ignored) {}
+        }
+
+        public void release() {
+            for (AudioTrack t : tracks.values()) t.release();
+            tracks.clear();
+        }
+
+        private static short[] render(float[][] notes) {
+            int total = 0;
+            for (float[] n : notes) total += (int) (RATE * n[2] / 1000f);
+            short[] pcm = new short[Math.max(total, 1)];
+            Random rnd = new Random(7);
+            int pos = 0;
+            for (float[] n : notes) {
+                int len = (int) (RATE * n[2] / 1000f);
+                double phase = 0;
+                int wave = (int) n[4];
+                float noiseHold = 0; int holdLeft = 0;
+                for (int i = 0; i < len; i++) {
+                    float t = len <= 1 ? 0 : i / (float) (len - 1);
+                    float hz = n[0] + (n[1] - n[0]) * t;
+                    phase += 2 * Math.PI * hz / RATE;
+                    float v;
+                    if (wave == SQUARE) v = Math.sin(phase) >= 0 ? 0.6f : -0.6f;
+                    else if (wave == TRIANGLE) v = (float) (2 / Math.PI * Math.asin(Math.sin(phase)));
+                    else if (wave == NOISE) {
+                        if (holdLeft <= 0) { noiseHold = rnd.nextFloat() * 2 - 1; holdLeft = Math.max(1, (int) (RATE / Math.max(hz * 2, 1))); }
+                        holdLeft--; v = noiseHold;
+                    } else v = (float) Math.sin(phase);
+                    // Envelope: 4 ms attack, exponential-ish decay.
+                    float attack = Math.min(1f, i / (RATE * 0.004f));
+                    float env = attack * (float) Math.pow(1 - t, 1.6);
+                    pcm[pos + i] = (short) (Math.max(-1f, Math.min(1f, v * env * n[3])) * 32000);
+                }
+                pos += len;
+            }
+            return pcm;
+        }
+
+        private static AudioTrack build(short[] pcm) {
+            AudioTrack t = new AudioTrack.Builder()
+                .setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                .setAudioFormat(new AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(pcm.length * 2)
+                .build();
+            t.write(pcm, 0, pcm.length);
+            return t;
+        }
+    }
+
+    // ------------------------------------------------------------------ 3D-looking drawing
+
+    public static int lighten(int c, float f) {
+        return Color.argb(Color.alpha(c), Math.round(Color.red(c) + (255 - Color.red(c)) * f),
+            Math.round(Color.green(c) + (255 - Color.green(c)) * f), Math.round(Color.blue(c) + (255 - Color.blue(c)) * f));
+    }
+
+    public static int darken(int c, float f) {
+        return Color.argb(Color.alpha(c), Math.round(Color.red(c) * (1 - f)),
+            Math.round(Color.green(c) * (1 - f)), Math.round(Color.blue(c) * (1 - f)));
+    }
+
+    /** A lit ball: radial gradient with the highlight up-left. */
+    public static void sphere(Canvas c, float cx, float cy, float r, int color) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setShader(new RadialGradient(cx - r * 0.35f, cy - r * 0.4f, r * 1.35f,
+            new int[] { lighten(color, 0.75f), color, darken(color, 0.55f) },
+            new float[] { 0f, 0.45f, 1f }, Shader.TileMode.CLAMP));
+        c.drawCircle(cx, cy, r, p);
+    }
+
+    /** A soft elliptical contact shadow under an object. */
+    public static void shadow(Canvas c, float cx, float cy, float rx, float ry, int alpha) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setShader(new RadialGradient(cx, cy, Math.max(rx, 1f), new int[] { Color.argb(alpha, 0, 0, 0), Color.argb(0, 0, 0, 0) },
+            null, Shader.TileMode.CLAMP));
+        c.save();
+        c.scale(1f, ry / Math.max(rx, 1f), cx, cy);
+        c.drawCircle(cx, cy, rx, p);
+        c.restore();
+    }
+
+    /** Fills [path] like a lit solid: vertical light-to-dark gradient, darker rim, soft top gloss. */
+    public static void fillShaded(Canvas c, Path path, int color, RectF bounds) {
+        Paint body = new Paint(Paint.ANTI_ALIAS_FLAG);
+        body.setShader(new LinearGradient(bounds.left, bounds.top, bounds.right, bounds.bottom,
+            new int[] { lighten(color, 0.55f), color, darken(color, 0.45f) }, new float[] { 0f, 0.5f, 1f }, Shader.TileMode.CLAMP));
+        c.drawPath(path, body);
+        c.drawPath(path, rimPaint(darken(color, 0.6f), Math.max(1f, bounds.width() * 0.035f)));
+        Paint gloss = new Paint(Paint.ANTI_ALIAS_FLAG);
+        gloss.setShader(new LinearGradient(0, bounds.top, 0, bounds.top + bounds.height() * 0.45f,
+            Color.argb(110, 255, 255, 255), Color.argb(0, 255, 255, 255), Shader.TileMode.CLAMP));
+        c.save();
+        c.clipPath(path);
+        c.drawRect(bounds.left, bounds.top, bounds.left + bounds.width() * 0.55f, bounds.top + bounds.height() * 0.45f, gloss);
+        c.restore();
+    }
+
+    public static Paint rimPaint(int color, float widthPx) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(widthPx);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setColor(color);
+        return p;
+    }
+
+    // ------------------------------------------------------------------ game loop
+
+    /** Callbacks for [GameView]. update/draw run on the game thread, touch on the main thread. */
+    public interface Game {
+        void update(float dtSeconds);
+        void draw(Canvas canvas);
+        void touch(MotionEvent e);
+    }
+
+    /** A SurfaceView that calls game.update + game.draw about 60 times a second while visible. */
+    public static class GameView extends SurfaceView implements SurfaceHolder.Callback, Runnable {
+        private final Game game;
+        private volatile boolean running;
+        private Thread thread;
+
+        public GameView(Context c, Game game) {
+            super(c);
+            this.game = game;
+            getHolder().addCallback(this);
+            setFocusable(true);
+        }
+
+        @Override public void surfaceCreated(SurfaceHolder h) { running = true; thread = new Thread(this); thread.start(); }
+        @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) {}
+        @Override public void surfaceDestroyed(SurfaceHolder h) {
+            running = false;
+            try { if (thread != null) thread.join(500); } catch (InterruptedException ignored) {}
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) { game.touch(e); performClick(); return true; }
+        @Override public boolean performClick() { return super.performClick(); }
+
+        @Override public void run() {
+            long last = System.nanoTime();
+            while (running) {
+                long now = System.nanoTime();
+                float dt = Math.min(0.05f, (now - last) / 1e9f);
+                last = now;
+                game.update(dt);
+                Canvas c = null;
+                try {
+                    c = getHolder().lockCanvas();
+                    if (c != null) game.draw(c);
+                } finally {
+                    if (c != null) getHolder().unlockCanvasAndPost(c);
+                }
+                long spent = (System.nanoTime() - now) / 1000000L;
+                if (spent < 16) { try { Thread.sleep(16 - spent); } catch (InterruptedException ignored) {} }
+            }
+        }
+    }
+}

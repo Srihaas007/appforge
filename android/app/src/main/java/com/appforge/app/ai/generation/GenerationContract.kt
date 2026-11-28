@@ -25,7 +25,11 @@ data class GeneratedApp(
     val files: List<GeneratedFile>,
     val icon: JsonObject? = null,
     val edits: List<FileEdit> = emptyList(),
-    val deletes: List<String> = emptyList()
+    val deletes: List<String> = emptyList(),
+    /** Declared permissions ("INTERNET", ...); null = not sent (a change keeps the current ones). */
+    val permissions: List<String>? = null,
+    /** Extra Activities (class names besides MainActivity); null = not sent. */
+    val activities: List<String>? = null
 ) {
     val isPartial: Boolean get() = edits.isNotEmpty() || deletes.isNotEmpty()
 }
@@ -86,6 +90,10 @@ object GenerationContract {
     const val PACKAGE_PREFIX = "com.appforge.generated"
     /** Provided by AppForge in every generated app (assets/uikit/UiKit.java.txt); never taken from the model. */
     const val UI_KIT_FILE = "UiKit.java"
+    /** Provided by AppForge in every generated app (assets/uikit/GameKit.java.txt): sounds, 3D-style drawing, game loop. */
+    const val GAME_KIT_FILE = "GameKit.java"
+    val PROVIDED_FILES = setOf(UI_KIT_FILE, GAME_KIT_FILE)
+    fun isProvided(path: String): Boolean = path in PROVIDED_FILES
 
     private val FILE_NAME = Regex("^[A-Z][A-Za-z0-9_]{0,63}\\.java$")
     private val PACKAGE_DECL = Regex("^\\s*package\\s+[A-Za-z_][A-Za-z0-9_.]*\\s*;[ \\t]*\\r?\\n?", RegexOption.MULTILINE)
@@ -172,7 +180,15 @@ object GenerationContract {
             }
         }
         if (errors.isNotEmpty()) return ParseResult.Invalid(errors)
-        return ParseResult.Ok(GeneratedApp(appName, files, obj["icon"] as? JsonObject, edits, deletes))
+        fun stringList(key: String): List<String>? {
+            val el = obj[key] ?: return null
+            val arr = el as? JsonArray ?: run { errors.add("\"$key\" must be an array of strings."); return null }
+            return arr.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim() }
+        }
+        val permissions = stringList("permissions")
+        val activities = stringList("activities")
+        if (errors.isNotEmpty()) return ParseResult.Invalid(errors)
+        return ParseResult.Ok(GeneratedApp(appName, files, obj["icon"] as? JsonObject, edits, deletes, permissions, activities))
     }
 
     /**
@@ -184,7 +200,7 @@ object GenerationContract {
     fun merge(base: List<GeneratedFile>, reply: GeneratedApp): MergeResult {
         val errors = mutableListOf<String>()
         val current = LinkedHashMap<String, String>()
-        base.filter { it.path != UI_KIT_FILE }.forEach { current[safeFileName(it.path) ?: it.path] = it.content }
+        base.filter { !isProvided(it.path) }.forEach { current[safeFileName(it.path) ?: it.path] = it.content }
         val replaced = mutableListOf<String>()
         val added = mutableListOf<String>()
         val edited = mutableListOf<String>()
@@ -194,7 +210,7 @@ object GenerationContract {
 
         for (f in reply.files) {
             val name = safeFileName(f.path) ?: f.path // unsafe paths are rejected later by validate()
-            if (name == UI_KIT_FILE) continue // validate() warns about it
+            if (isProvided(name)) continue // validate() warns about it
             if (current.containsKey(name)) replaced.add(name) else added.add(name)
             current[name] = f.content
             touched.add(name)
@@ -209,8 +225,8 @@ object GenerationContract {
                 errors.add("Rejected path \"${fe.path.take(80)}\": only flat .java files like MainActivity.java are allowed.")
                 continue
             }
-            if (name == UI_KIT_FILE) {
-                errors.add("$UI_KIT_FILE is provided by AppForge and cannot be edited.")
+            if (isProvided(name)) {
+                errors.add("$name is provided by AppForge and cannot be edited.")
                 continue
             }
             var text = current[name]
@@ -242,7 +258,7 @@ object GenerationContract {
         for (d in reply.deletes) {
             val name = safeFileName(d) ?: d
             when {
-                name == UI_KIT_FILE -> {}
+                isProvided(name) -> {}
                 name == "MainActivity.java" -> errors.add("MainActivity.java cannot be deleted (it is the launcher activity).")
                 current.remove(name) != null -> { deleted.add(name); touched.add(name) }
                 else -> errors.add("Cannot delete $name: the app has no such file.")
@@ -331,8 +347,8 @@ object GenerationContract {
                 continue
             }
             val name = safeFileName(file.path)
-            if (name == UI_KIT_FILE) {
-                warnings.add("Ignored the model's $UI_KIT_FILE: AppForge provides its own UI kit.")
+            if (name != null && isProvided(name)) {
+                warnings.add("Ignored the model's $name: AppForge provides its own copy.")
                 continue
             }
             if (name == null) {
@@ -379,6 +395,80 @@ object GenerationContract {
             errors.add("MainActivity must be declared as `public class MainActivity extends android.app.Activity`.")
         }
         return ValidationResult(out, errors, warnings)
+    }
+
+    /** Permissions a generated app may declare (short name → manifest name). Everything else is rejected. */
+    val ALLOWED_PERMISSIONS: Map<String, String> = linkedMapOf(
+        "INTERNET" to "android.permission.INTERNET",
+        "ACCESS_NETWORK_STATE" to "android.permission.ACCESS_NETWORK_STATE",
+        "VIBRATE" to "android.permission.VIBRATE",
+        "CAMERA" to "android.permission.CAMERA",
+        "RECORD_AUDIO" to "android.permission.RECORD_AUDIO"
+    )
+    /** Runtime ("dangerous") permissions: the app must ask with UiKit.requestPermission. */
+    val RUNTIME_PERMISSIONS = setOf("CAMERA", "RECORD_AUDIO")
+    const val MAX_ACTIVITIES = 6
+
+    data class Capabilities(
+        /** Short names, e.g. INTERNET, in allowlist order. */
+        val permissions: List<String>,
+        /** Extra Activity class names (MainActivity is always the launcher and is not listed). */
+        val activities: List<String>,
+        val errors: List<String>,
+        val warnings: List<String>
+    ) {
+        val manifestPermissions: List<String> get() = permissions.mapNotNull { ALLOWED_PERMISSIONS[it] }
+    }
+
+    private val EXTENDS_ACTIVITY = Regex("\\bclass\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+extends\\s+(?:android\\.app\\.)?Activity\\b")
+    private val FORBIDDEN_COMPONENT = Regex("\\bclass\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+extends\\s+(?:android\\.app\\.|android\\.content\\.)?(Service|IntentService|BroadcastReceiver|ContentProvider)\\b")
+    private val CLASS_NAME = Regex("^[A-Z][A-Za-z0-9_]{0,63}$")
+
+    /**
+     * Checks the declared permissions and Activities against the allowlist and the (validated)
+     * [files]. [currentPermissions]/[currentActivities] are used when the reply did not send them
+     * (a partial change keeps what the app already declares).
+     */
+    fun capabilities(
+        app: GeneratedApp,
+        files: List<GeneratedFile>,
+        currentPermissions: List<String> = emptyList(),
+        currentActivities: List<String> = emptyList()
+    ): Capabilities {
+        val errors = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+        val perms = linkedSetOf<String>()
+        for (raw in app.permissions ?: currentPermissions) {
+            val short = raw.removePrefix("android.permission.").trim().uppercase()
+            if (short in ALLOWED_PERMISSIONS) perms.add(short)
+            else errors.add("Permission \"${raw.take(60)}\" is not allowed. Allowed: ${ALLOWED_PERMISSIONS.keys.joinToString()}.")
+        }
+        val names = files.map { it.path.removeSuffix(".java") }.toSet()
+        val activityClasses = files.flatMap { f -> EXTENDS_ACTIVITY.findAll(f.content).map { it.groupValues[1] }.toList() }.toSet()
+        val acts = linkedSetOf<String>()
+        for (a in app.activities ?: currentActivities) {
+            val n = a.substringAfterLast('.').removeSuffix(".java").trim()
+            when {
+                n == "MainActivity" -> {} // always the launcher
+                !CLASS_NAME.matches(n) -> errors.add("Activity name \"${a.take(60)}\" is not a valid class name.")
+                n !in names -> errors.add("Activity $n is declared but there is no file $n.java.")
+                n !in activityClasses -> errors.add("Activity $n must be declared as `public class $n extends android.app.Activity`.")
+                else -> acts.add(n)
+            }
+        }
+        for (n in activityClasses) {
+            if (n != "MainActivity" && n in names && n !in acts) {
+                acts.add(n)
+                warnings.add("Added $n to \"activities\" (it extends Activity).")
+            }
+        }
+        if (acts.size > MAX_ACTIVITIES) errors.add("${acts.size} extra Activities; the limit is $MAX_ACTIVITIES.")
+        files.forEach { f ->
+            FORBIDDEN_COMPONENT.findAll(f.content).forEach { m ->
+                errors.add("${f.path}: ${m.groupValues[1]} extends ${m.groupValues[2]}. Only Activities can be declared; use a Thread or Handler instead.")
+            }
+        }
+        return Capabilities(ALLOWED_PERMISSIONS.keys.filter { it in perms }, acts.toList(), errors, warnings)
     }
 
     /** Replaces (or inserts) the package declaration so every file is in [packageName]. */

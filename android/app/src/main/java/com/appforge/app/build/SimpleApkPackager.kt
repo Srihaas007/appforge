@@ -37,7 +37,13 @@ class SimpleApkPackager(private val context: Context) {
         versionCode: Int = 1,
         versionName: String = "1.0",
         /** Rendered launcher icon PNGs keyed by APK path (see [ArscEncoder.launcherIconTable]); null = no icon. */
-        iconPngs: Map<String, ByteArray>? = null
+        iconPngs: Map<String, ByteArray>? = null,
+        /** App label (the project's name, including a user override); null = from the manifest file. */
+        appLabel: String? = null,
+        /** Full manifest permission names (allowlisted by GenerationContract). */
+        permissions: List<String> = emptyList(),
+        /** Extra Activity simple class names in [packageName]. */
+        extraActivities: List<String> = emptyList()
     ): PackageResult = withContext(Dispatchers.IO) {
         
         try {
@@ -52,7 +58,7 @@ class SimpleApkPackager(private val context: Context) {
                     addBytesEntry(zos, "resources.arsc", ArscEncoder.encode(table, packageName))
                 }
                 addManifestEntry(zos, manifestFile, packageName, versionCode, versionName,
-                    table?.idOf(ArscEncoder.ICON))
+                    table?.idOf(ArscEncoder.ICON), appLabel, permissions, extraActivities)
                 if (table != null) {
                     addBytesEntry(zos, ArscEncoder.ADAPTIVE_XML, BinaryXmlEncoder.encodeAdaptiveIcon(
                         backgroundResId = table.idOf(ArscEncoder.ICON_BG),
@@ -100,11 +106,13 @@ class SimpleApkPackager(private val context: Context) {
     
     private fun addManifestEntry(
         zos: ZipOutputStream, manifestFile: File, packageName: String,
-        versionCode: Int, versionName: String, iconResId: Int?
+        versionCode: Int, versionName: String, iconResId: Int?,
+        appLabel: String?, permissions: List<String>, extraActivities: List<String>
     ) {
         val manifestContent = if (manifestFile.exists()) manifestFile.readText() else ""
         addBytesEntry(zos, "AndroidManifest.xml",
-            createMinimalBinaryManifest(manifestContent, packageName, versionCode, versionName, iconResId))
+            createMinimalBinaryManifest(manifestContent, packageName, versionCode, versionName, iconResId,
+                appLabel, permissions, extraActivities))
     }
 
     private fun addBytesEntry(zos: ZipOutputStream, name: String, bytes: ByteArray) {
@@ -119,11 +127,12 @@ class SimpleApkPackager(private val context: Context) {
     }
     
     private fun createMinimalBinaryManifest(
-        xmlContent: String, packageName: String, versionCode: Int, versionName: String, iconResId: Int?
+        xmlContent: String, packageName: String, versionCode: Int, versionName: String, iconResId: Int?,
+        labelOverride: String? = null, permissions: List<String> = emptyList(), extraActivities: List<String> = emptyList()
     ): ByteArray {
         // Parse some info from the XML if available, otherwise use defaults
         // Use the project's android:label (the app name) when present; otherwise derive from the package.
-        val appLabel = Regex("android:label=\"([^\"@]{1,40})\"").find(xmlContent)?.groupValues?.get(1)?.trim()
+        val appLabel = labelOverride?.trim()?.takeIf { it.isNotEmpty() } ?: Regex("android:label=\"([^\"@]{1,40})\"").find(xmlContent)?.groupValues?.get(1)?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: packageName.substringAfterLast(".").replaceFirstChar { it.uppercase() }
         val activityName = "$packageName.MainActivity"
@@ -138,7 +147,9 @@ class SimpleApkPackager(private val context: Context) {
             appLabel = appLabel,
             iconResId = iconResId,
             // No action bar: generated apps draw their own edge-to-edge header (see UiKit).
-            themeResId = BinaryXmlEncoder.THEME_MATERIAL_LIGHT_NO_ACTION_BAR
+            themeResId = BinaryXmlEncoder.THEME_MATERIAL_LIGHT_NO_ACTION_BAR,
+            permissions = permissions,
+            extraActivities = extraActivities.map { "$packageName.$it" }
         )
     }
     
