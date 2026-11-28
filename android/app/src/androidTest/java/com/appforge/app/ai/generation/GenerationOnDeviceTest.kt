@@ -181,4 +181,83 @@ class GenerationOnDeviceTest {
         assertTrue("corner of the foreground layer is transparent", android.graphics.Color.alpha(fg.getPixel(0, 0)) == 0)
         assertTrue("centre has the glyph", android.graphics.Color.alpha(fg.getPixel(54, 54)) > 0)
     }
+
+    /**
+     * v0.1.9: permissions (allowlist) + a second Activity + GameKit + the user's own name and icon
+     * image all reach the built APK's manifest and resources.
+     */
+    @Test
+    fun capabilitiesCustomNameAndCustomIconReachTheApk() {
+        val pm = ProjectManager(context)
+        val pkg = GenerationContract.derivePackageName("cap" + System.nanoTime() % 100000)
+        val project = pm.createProject("My Quotes", pkg)
+        val main = "import android.app.Activity; import android.os.Bundle;\n" +
+            "public class MainActivity extends Activity {\n" +
+            "  @Override protected void onCreate(Bundle b) {\n" +
+            "    UiKit.setup(this); super.onCreate(b);\n" +
+            "    UiKit.Scaffold s = UiKit.scaffold(this, \"Quotes\");\n" +
+            "    s.content.addView(UiKit.button(this, \"Next\", v -> UiKit.open(this, DetailActivity.class)));\n" +
+            "    UiKit.httpGet(\"https://example.com\", (code, body, err) -> GameKit.sfx(this).play(\"coin\"));\n" +
+            "  }\n}\n"
+        val detail = "import android.app.Activity; import android.os.Bundle;\n" +
+            "public class DetailActivity extends Activity {\n" +
+            "  @Override protected void onCreate(Bundle b) { UiKit.setup(this); super.onCreate(b); UiKit.scaffold(this, \"Detail\"); }\n}\n"
+        val files = listOf(GeneratedFile("MainActivity.java", main), GeneratedFile("DetailActivity.java", detail))
+        val app = GeneratedApp("Quotes", files, permissions = listOf("INTERNET", "CAMERA"), activities = listOf("DetailActivity"))
+        val v = GenerationContract.validate(app, pkg)
+        assertTrue(v.errors.toString(), v.isValid)
+        val caps = GenerationContract.capabilities(app, v.files)
+        assertTrue(caps.errors.toString(), caps.errors.isEmpty())
+        val dir = pm.getProjectDir(project.id)
+        SafeSourceWriter.replaceJavaSources(File(dir, "src/main/java"), pkg, v.files + UiKitTemplate.files(context, pkg))
+        val store = com.appforge.app.project.AppConfigStore(dir)
+        store.save(com.appforge.app.project.AppConfig(caps.permissions, caps.activities, nameOverride = "My Quotes", autoName = "Quotes"))
+        // A 600x400 image: red with a blue centre square → the centre-cropped icon is blue in the middle.
+        val bmp = android.graphics.Bitmap.createBitmap(600, 400, android.graphics.Bitmap.Config.ARGB_8888)
+        val cv = android.graphics.Canvas(bmp)
+        cv.drawColor(android.graphics.Color.RED)
+        cv.drawRect(200f, 100f, 400f, 300f, android.graphics.Paint().apply { color = android.graphics.Color.BLUE })
+        val png = java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        store.setCustomIcon(png)
+        com.appforge.app.project.ProjectHistory(dir).saveIcon(IconSpec("#2E7D32", null, "#FFFFFF", "Q"))
+
+        val r = buildProject(project.id)
+        @Suppress("DEPRECATION")
+        val info = context.packageManager.getPackageArchiveInfo(r.apkPath!!,
+            android.content.pm.PackageManager.GET_PERMISSIONS or android.content.pm.PackageManager.GET_ACTIVITIES)!!
+        info.applicationInfo!!.sourceDir = r.apkPath
+        info.applicationInfo!!.publicSourceDir = r.apkPath
+        val perms = info.requestedPermissions?.toList().orEmpty()
+        assertTrue("permissions $perms", perms.containsAll(listOf("android.permission.INTERNET", "android.permission.CAMERA")) && perms.size == 2)
+        val acts = info.activities?.map { it.name }.orEmpty()
+        assertTrue("activities $acts", acts.contains("$pkg.MainActivity") && acts.contains("$pkg.DetailActivity"))
+        val label = context.packageManager.getApplicationLabel(info.applicationInfo!!).toString()
+        assertTrue("label '$label'", label == "My Quotes")
+        val res = context.packageManager.getResourcesForApplication(info.applicationInfo!!)
+        val legacy = res.getDrawableForDensity(0x7f010001, android.util.DisplayMetrics.DENSITY_XXHIGH, null)
+        val fg = (legacy as android.graphics.drawable.BitmapDrawable).bitmap
+        val mid = fg.getPixel(fg.width / 2, fg.height / 2)
+        assertTrue("centre of the custom icon is blue: ${Integer.toHexString(mid)}",
+            android.graphics.Color.blue(mid) > 200 && android.graphics.Color.red(mid) < 60)
+        val corner = fg.getPixel(1, 1)
+        assertTrue("safe-zone inset: corner is transparent background-free: ${Integer.toHexString(corner)}", android.graphics.Color.alpha(corner) == 0)
+    }
+
+    /** v0.1.9: picked images are downscaled to ≤1280 px JPEG for the model, and an icon pick becomes a 512 px PNG. */
+    @Test
+    fun pickedImagesAreDownscaledForTheModelAndTheIcon() {
+        val big = android.graphics.Bitmap.createBitmap(2400, 1600, android.graphics.Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(big).drawColor(android.graphics.Color.rgb(20, 120, 220))
+        val f = File(context.cacheDir, "pick-test.png")
+        f.outputStream().use { big.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        val uri = android.net.Uri.fromFile(f)
+        val imgs = ImageInputs.prepare(context, listOf(uri, uri, uri, uri))
+        assertTrue("max 3 images, got ${imgs.size}", imgs.size == 3)
+        assertTrue("downscaled: ${imgs[0]}", imgs[0].width == 1280 && imgs[0].height in 850..855)
+        assertTrue(imgs[0].bytes.size in 1..400_000)
+        val icon = ImageInputs.iconPng(context, uri)
+        assertNotNull(icon)
+        val ib = android.graphics.BitmapFactory.decodeByteArray(icon, 0, icon!!.size)
+        assertTrue("icon ${ib.width}x${ib.height}", ib.width == 512 && ib.height == 512)
+    }
 }

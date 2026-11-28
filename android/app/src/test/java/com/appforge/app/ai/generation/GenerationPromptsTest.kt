@@ -10,7 +10,7 @@ class GenerationPromptsTest {
     fun systemPromptStatesTheToolchainConstraints() {
         val s = GenerationPrompts.SYSTEM
         listOf("ECJ", "android.jar", "NO AndroidX", "NO XML resources", "MainActivity extends android.app.Activity",
-            "\"files\"", "NO permissions").forEach { assertTrue("missing: $it", s.contains(it)) }
+            "\"files\"", "\"permissions\"", "INTERNET").forEach { assertTrue("missing: $it", s.contains(it)) }
     }
 
     @Test
