@@ -30,6 +30,22 @@ class EcjJavaCompiler(private val context: Context) {
         val diagnostics: List<CompilerDiagnostic>
     )
     
+    /**
+     * Compile-time stub for java.lang.invoke.LambdaMetafactory (missing from android.jar) so ECJ
+     * accepts Java 8 lambdas and method references. D8 desugars them; the stub is never dexed.
+     * Source: android/app/stubs/lambda. Always re-extracted so app updates replace it.
+     */
+    private val lambdaStubsJar: File? by lazy {
+        try {
+            val target = File(File(context.cacheDir, "compiler").apply { mkdirs() }, "lambda-stubs.jar")
+            context.assets.open("lambda-stubs.jar").use { input -> target.outputStream().use { input.copyTo(it) } }
+            target
+        } catch (e: Exception) {
+            Log.w(TAG, "lambda-stubs.jar unavailable; lambdas will not compile: ${e.message}")
+            null
+        }
+    }
+
     private fun extractAndroidJar(): File {
         val cacheDir = File(context.cacheDir, "compiler")
         cacheDir.mkdirs()
@@ -80,7 +96,8 @@ class EcjJavaCompiler(private val context: Context) {
         val errWriter = StringWriter()
         
         // Use bundled android.jar for Android SDK classes
-        val classpathString = androidJarFile.absolutePath
+        val classpathString = listOfNotNull(androidJarFile, lambdaStubsJar)
+            .joinToString(File.pathSeparator) { it.absolutePath }
         
         val args = mutableListOf<String>().apply {
             add("-source")

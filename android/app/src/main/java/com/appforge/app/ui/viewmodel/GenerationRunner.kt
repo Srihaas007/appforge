@@ -1,0 +1,398 @@
+package com.appforge.app.ui.viewmodel
+
+import android.app.Application
+import android.content.Context
+import com.appforge.app.AppForgeApplication
+import com.appforge.app.ai.generation.CodeGenModel
+import com.appforge.app.ai.generation.GenLog
+import com.appforge.app.ai.generation.GeneratedFile
+import com.appforge.app.ai.generation.GenerationContract
+import com.appforge.app.ai.generation.GenerationPrompts
+import com.appforge.app.ai.generation.ModelReply
+import com.appforge.app.ai.generation.ParseResult
+import com.appforge.app.ai.generation.SafeSourceWriter
+import com.appforge.app.ai.generation.StepTimer
+import com.appforge.app.ai.generation.StreamingProgress
+import com.appforge.app.ai.provider.AppForegroundGate
+import com.appforge.app.build.OnDeviceBuildEngine
+import com.appforge.app.generation.GenerationService
+import com.appforge.app.project.ProjectManager
+import com.appforge.compiler.api.BuildEvent
+import com.appforge.core.models.BuildRequest
+import com.appforge.core.models.BuildStage
+import com.appforge.core.models.DiagnosticSeverity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+
+/**
+ * Process-wide owner of the prompt -> AI -> validate -> write -> build -> install pipeline.
+ *
+ * It runs in its own application scope (not viewModelScope), so leaving the screen or pressing
+ * HOME does not cancel it, and [GenerationService] (a dataSync foreground service) keeps the
+ * process and its network access alive while it runs. The UI just observes [state].
+ * Install is never silent: the system installer always asks the user to confirm.
+ */
+class GenerationRunner private constructor(private val app: Application) {
+
+    companion object {
+        /** Total model calls per app: the first generation plus up to two "Fix with AI" attempts. */
+        const val MAX_ATTEMPTS = 3
+        /** Hard cap on one model call (all HTTP requests included). */
+        const val MODEL_TIMEOUT_MS = 6 * 60_000L
+
+        @Volatile private var instance: GenerationRunner? = null
+
+        fun get(context: Context): GenerationRunner =
+            instance ?: synchronized(this) {
+                instance ?: GenerationRunner(context.applicationContext as Application).also { instance = it }
+            }
+
+        fun isTerminal(s: PipelineState?): Boolean =
+            s == null || s.phase == PipelinePhase.FAILED || (s.phase == PipelinePhase.INSTALLING && s.apkReady)
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val projectManager = ProjectManager(app)
+    private val buildEngine = OnDeviceBuildEngine(app)
+    private val notifier get() = (app as? AppForgeApplication)?.buildNotifier
+
+    private val _state = MutableStateFlow<PipelineState?>(null)
+    val state: StateFlow<PipelineState?> = _state.asStateFlow()
+
+    private var job: Job? = null
+    private var model: CodeGenModel? = null
+    private var lastModelInput: String? = null
+    private var lastFiles: List<GeneratedFile> = emptyList()
+    private var runTimer = StepTimer()
+
+    // ---------------------------------------------------------------------------------- API
+
+    fun start(prompt: String, model: CodeGenModel?) {
+        job?.cancel()
+        lastFiles = emptyList()
+        runTimer = StepTimer()
+        val name = GenerationContract.sanitizeAppName("", prompt)
+        GenLog.i("=== Generation start: prompt=${prompt.length} chars, provider=${model?.displayName ?: "none"}, name='$name'")
+        if (model == null) {
+            GenLog.w("No AI account connected — stopping before any request")
+            _state.value = PipelineState(
+                prompt = prompt, appName = name, modelName = "—",
+                phase = PipelinePhase.FAILED, progress = 0f, stage = "No AI account connected",
+                attempt = 0, maxAttempts = MAX_ATTEMPTS,
+                errors = listOf("Connect ChatGPT or OpenRouter in AI accounts, then try again."),
+                failure = FailureKind.NO_ACCOUNT, failedAt = PipelinePhase.GENERATING
+            )
+            return
+        }
+        this.model = model
+        _state.value = PipelineState(
+            prompt = prompt, appName = name, modelName = model.displayName,
+            phase = PipelinePhase.GENERATING, progress = 0.05f, stage = "Asking ${model.displayName} to write the app…",
+            attempt = 1, maxAttempts = MAX_ATTEMPTS,
+            log = listOf("Attempt 1 of $MAX_ATTEMPTS · model: ${model.displayName}")
+        )
+        val input = GenerationPrompts.initialInput(prompt)
+        lastModelInput = input
+        launchModelStep(model, input)
+    }
+
+    fun fixWithAi() {
+        val st = _state.value ?: return
+        val m = model ?: return
+        if (!st.canFixWithAi) return
+        val attempt = st.attempt + 1
+        val files = if (st.projectId != null && st.packageName != null) {
+            SafeSourceWriter.readJavaSources(javaRoot(st.projectId), st.packageName).ifEmpty { lastFiles }
+        } else lastFiles
+        val input = GenerationPrompts.fixInput(st.prompt, st.appName, files, st.errors)
+        GenLog.i("Fix with AI: attempt $attempt/${st.maxAttempts}, sending ${st.errors.size} error(s) + ${files.size} file(s), input=${input.length} chars")
+        lastModelInput = input
+        _state.value = st.copy(
+            phase = PipelinePhase.GENERATING, progress = 0.05f, failure = null, failedAt = null,
+            errors = emptyList(),
+            stage = "Sending ${st.errors.size} error(s) back to ${m.displayName}…",
+            attempt = attempt,
+            log = st.log + "Fix with AI · attempt $attempt of ${st.maxAttempts}"
+        )
+        launchModelStep(m, input)
+    }
+
+    fun retry() {
+        val st = _state.value ?: return
+        val m = model ?: return
+        val input = lastModelInput ?: return
+        if (!st.canRetry) return
+        GenLog.i("Retry: repeating the last model request (attempt ${st.attempt}/${st.maxAttempts})")
+        _state.value = st.copy(
+            phase = PipelinePhase.GENERATING, progress = 0.05f, failure = null, failedAt = null,
+            errors = emptyList(), stage = "Retrying…", log = st.log + "Retrying the last request"
+        )
+        launchModelStep(m, input)
+    }
+
+    /** Opens the system installer (the user confirms). Called from a user tap in the UI. */
+    fun install() {
+        val st = _state.value ?: return
+        val id = st.projectId ?: return
+        val apk = projectManager.getApkFile(id)
+        if (apk?.exists() != true) {
+            GenLog.w("Install requested but the APK is missing")
+            return
+        }
+        GenLog.i("Install handoff: opening the system installer for ${st.packageName} (user must confirm)")
+        try {
+            buildEngine.requestInstall(apk)
+        } catch (e: Exception) {
+            GenLog.w("Could not open the system installer", e)
+            notifier?.notifyReadyToInstall(st.appName, apk)
+        }
+    }
+
+    fun dismiss() {
+        job?.cancel()
+        if (_state.value != null) GenLog.i("Pipeline dismissed by the user")
+        _state.value = null
+    }
+
+    // ------------------------------------------------------------------------------ pipeline
+
+    private fun launchModelStep(m: CodeGenModel, input: String) {
+        job?.cancel()
+        GenerationService.start(app)
+        job = scope.launch {
+            try {
+                runModelStep(m, input)
+            } catch (e: CancellationException) {
+                GenLog.i("Pipeline job cancelled")
+                throw e
+            } catch (e: Throwable) {
+                GenLog.w("Pipeline crashed", e)
+                fail(FailureKind.MODEL, _state.value?.phase ?: PipelinePhase.GENERATING, "Something went wrong", listOf(GenLog.describe(e)))
+            }
+        }
+    }
+
+    private fun update(block: (PipelineState) -> PipelineState) {
+        _state.value?.let { _state.value = block(it) }
+    }
+
+    private fun fail(kind: FailureKind, at: PipelinePhase, stage: String, errors: List<String>) {
+        GenLog.w("FAILED at ${at.label} ($kind): $stage — ${errors.firstOrNull()?.take(300) ?: ""} [${runTimer.ms()} ms since start]")
+        update {
+            it.copy(
+                phase = PipelinePhase.FAILED, failure = kind, failedAt = at, stage = stage,
+                errors = errors, log = it.log + "Failed: $stage"
+            )
+        }
+        val st = _state.value ?: return
+        if (!AppForegroundGate.isForeground()) notifier?.notifyGenerationFailed(st.appName, stage)
+    }
+
+    private fun javaRoot(projectId: String): File =
+        File(projectManager.getProjectDir(projectId), "src/main/java")
+
+    private suspend fun runModelStep(m: CodeGenModel, input: String) {
+        val attempt = _state.value?.attempt ?: 1
+        GenLog.i("Model call: attempt $attempt/$MAX_ATTEMPTS via ${m.displayName}, input=${input.length} chars, cap ${MODEL_TIMEOUT_MS / 1000}s")
+        val t = StepTimer()
+        val baseStage = _state.value?.stage ?: "Asking ${m.displayName}…"
+        val chars = java.util.concurrent.atomic.AtomicInteger(0)
+        (m as? StreamingProgress)?.onChars = { n -> chars.set(n) }
+        // Live "still working" feedback for the screen and the notification.
+        val ticker = scope.launch {
+            while (true) {
+                delay(1_000)
+                val secs = t.ms() / 1000
+                val got = chars.get().let { n -> if (n > 0) " · ${"%.1f".format(n / 1000.0)}k chars received" else "" }
+                update { if (it.phase == PipelinePhase.GENERATING) it.copy(stage = "$baseStage ${secs}s$got") else it }
+            }
+        }
+        val reply = try { withTimeoutOrNull(MODEL_TIMEOUT_MS) {
+            // async + await so the timeout fires even if a blocking socket call ignores cancellation.
+            scope.async(Dispatchers.IO) {
+                try {
+                    m.complete(GenerationPrompts.SYSTEM, input)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    GenLog.w("Model call threw", e)
+                    ModelReply.Failed(GenLog.describe(e))
+                }
+            }.await()
+        } } finally {
+            ticker.cancel()
+            (m as? StreamingProgress)?.onChars = null
+        }
+        when (reply) {
+            null -> fail(
+                FailureKind.NETWORK, PipelinePhase.GENERATING, "The AI took too long",
+                listOf("No complete reply from ${m.displayName} within ${MODEL_TIMEOUT_MS / 60_000} minutes. Try again.")
+            )
+            is ModelReply.AuthRequired -> fail(FailureKind.AUTH, PipelinePhase.GENERATING, "Sign-in needed", listOf(reply.message))
+            is ModelReply.NetworkError -> fail(FailureKind.NETWORK, PipelinePhase.GENERATING, "Network problem", listOf(reply.message))
+            is ModelReply.Failed -> fail(FailureKind.MODEL, PipelinePhase.GENERATING, "The AI request failed", listOf(reply.message))
+            is ModelReply.Text -> {
+                GenLog.i("Model replied: ${reply.text.length} chars in ${t.ms()} ms")
+                update { it.copy(log = it.log + "Model replied (${reply.text.length} chars)") }
+                validateWriteAndBuild(reply.text)
+            }
+        }
+    }
+
+    private suspend fun validateWriteAndBuild(replyText: String) {
+        update { it.copy(phase = PipelinePhase.VALIDATING, progress = 0.25f, stage = "Checking the generated files…") }
+        val parsed = GenerationContract.parse(replyText)
+        if (parsed is ParseResult.Invalid) {
+            GenLog.w("JSON parse failed: ${parsed.errors.joinToString("; ").take(300)}")
+            fail(FailureKind.VALIDATION, PipelinePhase.VALIDATING, "The AI reply was not in the expected format", parsed.errors)
+            return
+        }
+        val parsedApp = (parsed as ParseResult.Ok).app
+        GenLog.i("JSON parsed: appName='${parsedApp.appName.take(40)}', ${parsedApp.files.size} file(s): " +
+            parsedApp.files.joinToString { "${it.path.take(60)}(${it.content.length})" })
+        val st = _state.value ?: return
+
+        val appName = if (st.projectId == null) GenerationContract.sanitizeAppName(parsedApp.appName, st.prompt) else st.appName
+        val packageName = st.packageName ?: withContext(Dispatchers.IO) {
+            val taken = projectManager.listProjects().map { it.packageName }.toSet()
+            GenerationContract.derivePackageName(appName, taken)
+        }
+        val validation = GenerationContract.validate(parsedApp, packageName)
+        lastFiles = validation.files
+        GenLog.i("Validation: valid=${validation.isValid}, files=${validation.files.size}, warnings=${validation.warnings.size}, errors=${validation.errors.size}, package=$packageName")
+        validation.errors.take(5).forEach { GenLog.w("  validation error: ${it.take(200)}") }
+        validation.warnings.take(5).forEach { GenLog.i("  validation warning: ${it.take(200)}") }
+        update {
+            it.copy(
+                appName = appName, packageName = packageName,
+                log = it.log + validation.files.map { f -> "· ${f.path} (${f.content.length} chars)" } +
+                    validation.warnings.map { w -> "Warning: $w" }
+            )
+        }
+        if (!validation.isValid) {
+            fail(FailureKind.VALIDATION, PipelinePhase.VALIDATING, "The generated files broke AppForge's rules", validation.errors)
+            return
+        }
+
+        val t = StepTimer()
+        val projectId = try {
+            withContext(Dispatchers.IO) {
+                val id = st.projectId ?: projectManager.createProject(appName, packageName).id
+                SafeSourceWriter.replaceJavaSources(javaRoot(id), packageName, validation.files)
+                id
+            }
+        } catch (e: Exception) {
+            GenLog.w("Writing generated sources failed", e)
+            fail(FailureKind.VALIDATION, PipelinePhase.VALIDATING, "Could not write the files", listOf(e.message ?: "I/O error"))
+            return
+        }
+        GenLog.i("Wrote ${validation.files.size} file(s) to project ${projectId.take(8)} in ${t.ms()} ms")
+        update {
+            it.copy(
+                projectId = projectId, phase = PipelinePhase.BUILDING, progress = 0.35f,
+                stage = "Compiling on this phone…", log = it.log + "Wrote ${validation.files.size} file(s) to $packageName"
+            )
+        }
+        buildGenerated(projectId)
+    }
+
+    private suspend fun buildGenerated(projectId: String) {
+        val name = _state.value?.appName ?: "App"
+        val buildTimer = StepTimer()
+        var stageTimer = StepTimer()
+        var currentStage: BuildStage? = null
+        GenLog.i("Build: start (ECJ → D8 → package → sign)")
+        try {
+            buildEngine.build(BuildRequest(projectId)).collect { event ->
+                when (event) {
+                    is BuildEvent.Started -> GenLog.i("Build: started")
+                    is BuildEvent.Progress -> {
+                        val stage = event.progress.stage
+                        if (stage != currentStage) {
+                            currentStage?.let { GenLog.i("Build: ${it.name} done in ${stageTimer.ms()} ms") }
+                            GenLog.i("Build: ${stage.name} start")
+                            currentStage = stage
+                            stageTimer = StepTimer()
+                        }
+                        val label = stageName(stage)
+                        update {
+                            it.copy(
+                                progress = 0.35f + 0.55f * event.progress.progress,
+                                stage = label,
+                                log = if (it.log.lastOrNull() == label) it.log else it.log + label
+                            )
+                        }
+                    }
+                    is BuildEvent.Completed -> {
+                        currentStage?.let { GenLog.i("Build: ${it.name} done in ${stageTimer.ms()} ms") }
+                        projectManager.updateBuildResult(projectId, event.result)
+                        val errors = event.result.diagnostics.filter { d -> d.severity == DiagnosticSeverity.ERROR }
+                        GenLog.i("Build: completed success=${event.result.success}, errors=${errors.size}, apk=${event.result.apkSizeBytes ?: 0} bytes, ${buildTimer.ms()} ms")
+                        if (event.result.success) {
+                            update {
+                                it.copy(
+                                    phase = PipelinePhase.INSTALLING, progress = 1f, apkReady = true,
+                                    stage = "Confirm the install in Android's dialog",
+                                    log = it.log + "Build succeeded (${event.result.apkSizeBytes ?: 0} bytes). Opening the system installer…"
+                                )
+                            }
+                            handOffInstall(projectId, name)
+                        } else {
+                            val messages = errors.map { d -> d.message }.ifEmpty { listOf("The build failed without compiler output.") }
+                            messages.take(3).forEach { GenLog.w("  compiler: ${it.lines().firstOrNull()?.take(200)} …") }
+                            fail(FailureKind.BUILD, PipelinePhase.BUILDING, "The build failed (${messages.size} error(s))", messages)
+                        }
+                    }
+                    is BuildEvent.Failed -> {
+                        GenLog.w("Build: engine failure ${event.error.toString().take(300)}")
+                        fail(FailureKind.BUILD, PipelinePhase.BUILDING, "The build crashed", listOf(event.error.toString()))
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            GenLog.w("Build crashed", e)
+            fail(FailureKind.BUILD, PipelinePhase.BUILDING, "The build crashed", listOf(e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    /** Foreground: open the system installer now. Background: post "Ready to install — tap". */
+    private fun handOffInstall(projectId: String, name: String) {
+        val apk = projectManager.getApkFile(projectId) ?: return
+        if (AppForegroundGate.isForeground()) {
+            GenLog.i("Install handoff: app in foreground → opening the system installer (user confirms) [total ${runTimer.ms()} ms]")
+            try {
+                buildEngine.requestInstall(apk)
+                return
+            } catch (e: Exception) {
+                GenLog.w("Could not open the system installer; posting a notification instead", e)
+            }
+        } else {
+            GenLog.i("Install handoff: app in background → 'Ready to install' notification (tap opens the system installer) [total ${runTimer.ms()} ms]")
+        }
+        notifier?.notifyReadyToInstall(name, apk)
+    }
+
+    private fun stageName(stage: BuildStage): String = when (stage) {
+        BuildStage.RESOURCE_COMPILATION -> "Compiling resources..."
+        BuildStage.JAVA_COMPILATION -> "Compiling Java code..."
+        BuildStage.DEX_CONVERSION -> "Converting to DEX..."
+        BuildStage.PACKAGING -> "Packaging APK..."
+        BuildStage.ALIGNMENT -> "Aligning APK..."
+        BuildStage.SIGNING -> "Signing APK..."
+        BuildStage.VERIFICATION -> "Verifying signature..."
+    }
+}

@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import com.appforge.app.ai.generation.GenLog
+import com.appforge.app.ai.generation.StepTimer
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -585,6 +587,7 @@ class OpenRouterProvider(private val context: Context) : AiProvider, CodeGenMode
 
     /** Code generation with the user's own OpenRouter key (OpenAI-compatible chat completions). Keys are never logged. */
     override suspend fun complete(instructions: String, input: String): ModelReply = withContext(Dispatchers.IO) {
+        GenLog.i("OpenRouter: complete() model=$selectedModel instructions=${instructions.length} chars, input=${input.length} chars")
         val apiKey = encryptedPrefs.getString(KEY_API_KEY, null)
             ?: return@withContext ModelReply.AuthRequired("OpenRouter is not connected. Sign in in AI accounts.")
         try {
@@ -605,8 +608,11 @@ class OpenRouterProvider(private val context: Context) : AiProvider, CodeGenMode
                 setRequestProperty("X-Title", "AppForge")
                 doOutput = true
             }
+            val t = StepTimer()
             conn.outputStream.bufferedWriter().use { it.write(body.toString()) }
+            GenLog.i("OpenRouter: POST /chat/completions sent (${body.toString().length} chars)")
             val code = conn.responseCode
+            GenLog.i("OpenRouter: HTTP $code after ${t.ms()} ms")
             if (code == 401) {
                 Log.w(TAG, "OpenRouter generation rejected HTTP 401")
                 return@withContext ModelReply.AuthRequired("OpenRouter rejected the key (HTTP 401). Sign in again in AI accounts.")
@@ -623,9 +629,11 @@ class OpenRouterProvider(private val context: Context) : AiProvider, CodeGenMode
             }
             val text = resp.optJSONArray("choices")?.optJSONObject(0)
                 ?.optJSONObject("message")?.optString("content").orEmpty()
+            GenLog.i("OpenRouter: reply ${text.length} chars in ${t.ms()} ms")
             if (text.isBlank()) ModelReply.Failed("OpenRouter returned an empty reply.") else ModelReply.Text(text)
         } catch (e: java.io.IOException) {
             Log.w(TAG, "Network error during generation: ${e.javaClass.simpleName}")
+            GenLog.w("OpenRouter: network error", e)
             ModelReply.NetworkError("Network error talking to OpenRouter (${e.javaClass.simpleName}). Check your connection and try again.")
         }
     }

@@ -40,6 +40,7 @@ fun SettingsScreen(
     onOpenAiAccounts: () -> Unit,
     onOpenHostPermissions: () -> Unit,
     onOpenNotifications: () -> Unit = {},
+    onOpenGenerationLog: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues()
 ) {
     val c = AfTheme.colors
@@ -87,6 +88,11 @@ fun SettingsScreen(
                     title = "Notifications",
                     subtitle = "Build progress and install-ready alerts",
                     onClick = onOpenNotifications
+                )
+                AfListRow(
+                    title = "Generation log",
+                    subtitle = "Step-by-step log of app generation · copy for support",
+                    onClick = onOpenGenerationLog
                 )
             }
 

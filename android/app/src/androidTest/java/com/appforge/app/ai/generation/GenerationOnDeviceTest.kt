@@ -29,8 +29,10 @@ class GenerationOnDeviceTest {
 
     private fun reply(name: String) = context.assets.open("debug/$name").bufferedReader().use { it.readText() }
 
-    private fun generateAndBuild(name: String): Pair<BuildResult?, String> = runBlocking {
-        val model = CannedCodeGenModel(listOf(reply(name)))
+    private fun generateAndBuild(name: String): Pair<BuildResult?, String> = generateAndBuildReply(reply(name))
+
+    private fun generateAndBuildReply(replyJson: String): Pair<BuildResult?, String> = runBlocking {
+        val model = CannedCodeGenModel(listOf(replyJson))
         val text = (model.complete(GenerationPrompts.SYSTEM, GenerationPrompts.initialInput("tip calculator")) as ModelReply.Text).text
         val app = (GenerationContract.parse(text) as ParseResult.Ok).app
         val pm = ProjectManager(context)
@@ -67,5 +69,30 @@ class GenerationOnDeviceTest {
         assertFalse(result!!.success)
         val errors = result.diagnostics.filter { it.severity == DiagnosticSeverity.ERROR }.map { it.message }
         assertTrue("errors: $errors", errors.any { it.contains("percnt") })
+    }
+
+    /** v0.1.6 regression: lambdas + method references must compile (stub) and dex (D8 desugaring). */
+    @Test
+    fun lambdaAppBuildsOnDevice() {
+        val src = "import android.app.Activity; import android.os.Bundle; import android.widget.*;\n" +
+            "public class MainActivity extends Activity {\n" +
+            "  private int count;\n" +
+            "  @Override protected void onCreate(Bundle b) {\n" +
+            "    super.onCreate(b);\n" +
+            "    LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);\n" +
+            "    TextView t = new TextView(this); Button plus = new Button(this); plus.setText(\"+\");\n" +
+            "    plus.setOnClickListener(v -> { count++; t.setText(String.valueOf(count)); });\n" +
+            "    Runnable r = this::reset; r.run();\n" +
+            "    root.addView(t); root.addView(plus); setContentView(root);\n" +
+            "  }\n" +
+            "  private void reset() { count = 0; }\n" +
+            "}\n"
+        val json = org.json.JSONObject()
+            .put("appName", "Lambda Counter")
+            .put("files", org.json.JSONArray().put(org.json.JSONObject().put("path", "MainActivity.java").put("content", src)))
+            .toString()
+        val (result, failure) = generateAndBuildReply(json)
+        assertNotNull("build engine failed: $failure", result)
+        assertTrue("diagnostics: ${result!!.diagnostics.map { it.message }}", result.success)
     }
 }

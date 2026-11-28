@@ -89,6 +89,7 @@ object Routes {
     const val APP_DETAIL = "app/{projectId}"
     const val BUILD = "build"
     const val GENERATE = "generate"
+    const val GEN_LOG = "generation_log"
 }
 
 private data class TabItem(
@@ -139,6 +140,20 @@ fun AppRoot(
         else -> null
     }
     val pipeline by vm.pipeline.collectAsState()
+
+    // Android 13+: ask for notifications when the user starts a generation, so the background
+    // progress / "ready to install" notifications can show. Generation works either way.
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted -> com.appforge.app.ai.generation.GenLog.i("POST_NOTIFICATIONS granted=$granted") }
+    val askForNotifications: () -> Unit = {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -319,6 +334,7 @@ fun AppRoot(
                             navController.navigate(Routes.AI_ACCOUNTS)
                         } else {
                             vm.startGeneration(prompt, codeGenModel)
+                            askForNotifications()
                             navController.navigate(Routes.GENERATE) { launchSingleTop = true }
                         }
                     },
@@ -397,6 +413,7 @@ fun AppRoot(
                     onOpenAiAccounts = { navController.navigate(Routes.AI_ACCOUNTS) },
                     onOpenHostPermissions = { navController.navigate(Routes.HOST_PERMISSIONS) },
                     onOpenNotifications = { navController.navigate(Routes.NOTIFICATIONS) },
+                    onOpenGenerationLog = { navController.navigate(Routes.GEN_LOG) },
                     contentPadding = padding
                 )
             }
@@ -473,6 +490,10 @@ fun AppRoot(
                         permissionLauncher.launch(perms.toTypedArray())
                     }
                 )
+            }
+
+            composable(Routes.GEN_LOG) {
+                com.appforge.app.ui.settings.GenerationLogScreen(onBack = { navController.popBackStack() })
             }
 
             composable(Routes.NOTIFICATIONS) {

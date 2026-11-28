@@ -6,6 +6,11 @@ interface CodeGenModel {
     suspend fun complete(instructions: String, input: String): ModelReply
 }
 
+/** Optional: models that stream can report how many characters have arrived so far. */
+interface StreamingProgress {
+    var onChars: ((Int) -> Unit)?
+}
+
 sealed class ModelReply {
     data class Text(val text: String) : ModelReply()
     /** No session, an expired session, or HTTP 401: the user must sign in again. */
