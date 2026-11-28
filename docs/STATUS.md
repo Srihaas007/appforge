@@ -1,6 +1,6 @@
-﻿# AppForge status
+# AppForge status
 
-**As of 28 November 2026 (Europe/London): version 0.1.10 (`versionCode` 11) on branch `feat/v0.1.10`, built on `main` / tag `v0.1.9` (`2b21cd0`). The 0.1.10 branch is local on the laptop and not pushed yet.**  
+**As of 28 November 2026 (Europe/London): version 0.1.10 (`versionCode` 11) on `main` and tag `v0.1.10`, pushed to GitHub. Tested on the emulator and on Srihaas's own phone.**  
 Repo: [https://github.com/Srihaas007/appforge](https://github.com/Srihaas007/appforge)
 
 This is a snapshot of what the app actually does today, written for Srihaas and anyone joining the project. It is grounded in the code at that commit and in the tests we ran. Where something is only partially true, or we have not checked it, that is called out.
@@ -178,6 +178,8 @@ These are enforced by the validator and by what the packager actually puts in th
 
 **On-device instrumentation at 0.1.10, emulator-5554:** the whole androidTest suite via `am instrument` - **26 / 26 passed** (including the new `KeyVaultOnDeviceTest`, which round-trips a key through the real Android Keystore wrapper and the backup format, and a new Compose test for the backup screen). One older UI test (`legalHubShowsDraftBanner`) had been failing because the hub shows "Draft" several times; it was fixed in 0.1.10.
 
+**On Srihaas's physical phone, 0.1.10 (28 Nov 2026):** Srihaas installed 0.1.10 on his own phone and reports that everything built so far works as expected there: generate -> install, background generation, Change this app (including big change requests split into steps), and the 0.1.9 and 0.1.10 features. This is his own report; we have no phone logs or screenshots from that run.
+
 **Live ChatGPT on emulator-5554:**
 
 | Version | What we ran | Result |
@@ -197,7 +199,6 @@ The debug host APK for 0.1.7 is about **51 MB** (it bundles `android.jar`, ~26 M
 
 ### Not verified, or only partly checked
 
-- **Srihaas's physical phone, 0.1.10 (28 Nov 2026):** Srihaas installed 0.1.10 on his own phone and reports that everything built so far works as expected there: generate -> install, background generation, Change this app (including big change requests split into steps), and the 0.1.9 and 0.1.10 features. This is his own report; we have no phone logs or screenshots from that run.
 - **OpenRouter live generation** (OAuth or a pasted key): implemented, unit-tested around URL/OAuth helpers, **not** exercised as a live “build me an app” run in the 0.1.5–0.1.7 sessions we recorded.
 - **Real 401 and timeout** while talking to the provider: the UI and logging handle them, but we did not stage a live 401 or a forced 6-minute timeout.
 - **Landscape**, foldables, and IME / keyboard behaviour on a physical device.
