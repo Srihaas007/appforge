@@ -1,4 +1,4 @@
-# AppForge status
+﻿# AppForge status
 
 **As of 28 November 2026 (Europe/London): version 0.1.10 (`versionCode` 11) on branch `feat/v0.1.10`, built on `main` / tag `v0.1.9` (`2b21cd0`). The 0.1.10 branch is local on the laptop and not pushed yet.**  
 Repo: [https://github.com/Srihaas007/appforge](https://github.com/Srihaas007/appforge)
@@ -197,7 +197,7 @@ The debug host APK for 0.1.7 is about **51 MB** (it bundles `android.jar`, ~26 M
 
 ### Not verified, or only partly checked
 
-- **Srihaas’s physical phone, 0.1.6 to 0.1.10:** we have not re-run generate -> install, Change this app, Share, or key backup on the phone since the background-service work. Earlier on the phone, big chess changes timed out repeatedly (the reason for the 0.1.9 step plans). Until those are re-run on the phone, treat phone behaviour as unconfirmed.
+- **Srihaas's physical phone, 0.1.10 (28 Nov 2026):** Srihaas installed 0.1.10 on his own phone and reports that everything built so far works as expected there: generate -> install, background generation, Change this app (including big change requests split into steps), and the 0.1.9 and 0.1.10 features. This is his own report; we have no phone logs or screenshots from that run.
 - **OpenRouter live generation** (OAuth or a pasted key): implemented, unit-tested around URL/OAuth helpers, **not** exercised as a live “build me an app” run in the 0.1.5–0.1.7 sessions we recorded.
 - **Real 401 and timeout** while talking to the provider: the UI and logging handle them, but we did not stage a live 401 or a forced 6-minute timeout.
 - **Landscape**, foldables, and IME / keyboard behaviour on a physical device.
