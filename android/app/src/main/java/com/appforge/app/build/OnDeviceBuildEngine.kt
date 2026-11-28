@@ -44,6 +44,7 @@ class OnDeviceBuildEngine(private val context: Context) : BuildEngine {
     private val dexCompiler = D8DexCompiler(context)
     private val apkPackager = SimpleApkPackager(context)
     private val apkSigner = KeystoreApkSigner(context)
+    private val signingKeys = com.appforge.app.keys.SigningKeys(context)
     
     override suspend fun build(request: BuildRequest): Flow<BuildEvent> = flow {
         val buildId = UUID.randomUUID().toString()
@@ -178,12 +179,16 @@ class OnDeviceBuildEngine(private val context: Context) : BuildEngine {
             val signStart = System.currentTimeMillis()
             
             val signedApk = File(buildDir, "${project.name}.apk")
-            val keyAlias = getOrCreateSigningKey(project.id)
+            val key = withContext(Dispatchers.IO) {
+                signingKeys.resolveForBuild(project.id, project.packageName, project.name)
+            }
+            val keyAlias = key.alias
             
             val signResult = apkSigner.sign(
                 inputApk = unsignedApk,
                 outputApk = signedApk,
-                keyAlias = keyAlias
+                privateKey = key.privateKey,
+                certificate = key.certificate
             )
             
             stages.add(BuildStageResult(
@@ -280,26 +285,8 @@ class OnDeviceBuildEngine(private val context: Context) : BuildEngine {
         return bootclasspath?.split(File.pathSeparator)?.map { File(it) } ?: emptyList()
     }
     
-    /**
-     * One signing key per project, kept in the AndroidKeyStore under `appforge_<projectId>`.
-     * It is created on the first build and reused for every later build of the same project, so
-     * rebuilt/changed versions install as updates over the installed app. (Keys survive AppForge
-     * updates; uninstalling AppForge deletes them.)
-     */
-    private suspend fun getOrCreateSigningKey(projectId: String): String = withContext(Dispatchers.IO) {
-        val alias = "appforge_$projectId"
-        val keyStore = KeyStore.getInstance("AndroidKeyStore")
-        keyStore.load(null)
-        
-        if (!keyStore.containsAlias(alias)) {
-            com.appforge.app.ai.generation.GenLog.i("Signing key: creating $alias (first build of this project)")
-            apkSigner.createSigningKey(alias)
-        } else {
-            com.appforge.app.ai.generation.GenLog.i("Signing key: reusing $alias")
-        }
-        
-        alias
-    }
+    // Signing keys: see com.appforge.app.keys.SigningKeys (one key per project; since 0.1.10 new
+    // keys are exportable and can be backed up in Settings → Signing keys backup).
     
     private fun progress(buildId: String, stage: BuildStage, progress: Float, message: String): BuildEvent.Progress {
         return BuildEvent.Progress(BuildProgress(buildId, stage, progress, message))

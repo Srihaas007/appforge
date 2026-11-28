@@ -57,7 +57,28 @@ class KeystoreApkSigner(private val context: Context) {
             
             val privateKey = keyStore.getKey(keyAlias, null) as PrivateKey
             val certificate = keyStore.getCertificate(keyAlias) as X509Certificate
-            
+            signWith(inputApk, outputApk, privateKey, certificate)
+        } catch (e: Exception) {
+            Log.e(TAG, "Signing failed", e)
+            SignResult(false, null, e.message ?: "Signing failed")
+        }
+    }
+
+    /** Signs with an explicit key (0.1.10+: exportable keys from SigningKeyVault). */
+    suspend fun sign(
+        inputApk: File,
+        outputApk: File,
+        privateKey: PrivateKey,
+        certificate: X509Certificate
+    ): SignResult = withContext(Dispatchers.IO) { signWith(inputApk, outputApk, privateKey, certificate) }
+
+    private fun signWith(
+        inputApk: File,
+        outputApk: File,
+        privateKey: PrivateKey,
+        certificate: X509Certificate
+    ): SignResult {
+        return try {
             val signerConfig = ApkSigner.SignerConfig.Builder(
                 "CERT",
                 privateKey,
