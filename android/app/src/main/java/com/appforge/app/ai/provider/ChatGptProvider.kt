@@ -10,6 +10,10 @@ import com.appforge.app.MainActivity
 import com.appforge.app.auth.AuthExchangeService
 import com.appforge.app.ai.generation.CodeGenModel
 import com.appforge.app.ai.generation.ModelReply
+import com.appforge.app.ai.generation.CallOptions
+import com.appforge.app.ai.generation.CatalogModel
+import com.appforge.app.ai.generation.ImageInput
+import com.appforge.app.ai.generation.ModelPicker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -840,21 +844,42 @@ class ChatGptProvider(private val context: Context) : AiProvider, CodeGenModel, 
     override var onChars: ((Int) -> Unit)? = null
 
     @Volatile
-    private var cachedModelSlug: String? = null
+    private var cachedCatalog: List<CatalogModel>? = null
 
-    private fun resolveModelSlug(accessToken: String): String? {
-        cachedModelSlug?.let {
-            GenLog.i("ChatGPT: using cached model $it")
-            return it
+    /** The account's model catalog (cached in memory and, for a few hours, in prefs; not a secret). */
+    suspend fun catalog(refresh: Boolean = false): List<CatalogModel> = withContext(Dispatchers.IO) {
+        val token = getValidAccessToken() ?: return@withContext cachedCatalog ?: loadSavedCatalog(ignoreAge = true)
+        try { loadCatalog(token, refresh) } catch (e: Exception) {
+            GenLog.w("ChatGPT: model catalog unavailable", e)
+            cachedCatalog ?: loadSavedCatalog(ignoreAge = true)
         }
-        // The catalog is ~850 KB; reuse the last choice for a few hours (not a secret).
+    }
+
+    private fun loadSavedCatalog(ignoreAge: Boolean): List<CatalogModel> {
         val cache = context.getSharedPreferences(MODEL_CACHE_PREFS, Context.MODE_PRIVATE)
-        val savedSlug = cache.getString("slug", null)
-        val savedAt = cache.getLong("at", 0L)
-        if (savedSlug != null && System.currentTimeMillis() - savedAt < MODEL_CACHE_TTL_MS) {
-            GenLog.i("ChatGPT: using saved model $savedSlug (from ${(System.currentTimeMillis() - savedAt) / 60_000} min ago; skipping GET /v1/models)")
-            cachedModelSlug = savedSlug
-            return savedSlug
+        val saved = cache.getString("catalog", null) ?: return emptyList()
+        val at = cache.getLong("at", 0L)
+        if (!ignoreAge && System.currentTimeMillis() - at >= MODEL_CACHE_TTL_MS) return emptyList()
+        return try {
+            val arr = JSONArray(saved)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                CatalogModel(o.getString("slug"), o.optString("name", o.getString("slug")), o.optBoolean("listed", true),
+                    if (o.has("images")) o.getBoolean("images") else null,
+                    o.optJSONArray("effort")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty())
+            }
+        } catch (e: Exception) { emptyList() }
+    }
+
+    private fun loadCatalog(accessToken: String, refresh: Boolean = false): List<CatalogModel> {
+        if (!refresh) {
+            cachedCatalog?.let { return it }
+            val saved = loadSavedCatalog(ignoreAge = false)
+            if (saved.isNotEmpty()) {
+                GenLog.i("ChatGPT: using saved model catalog (${saved.size} models; skipping GET /v1/models)")
+                cachedCatalog = saved
+                return saved
+            }
         }
         GenLog.i("ChatGPT: GET /v1/models …")
         val t = StepTimer()
@@ -877,131 +902,204 @@ class ChatGptProvider(private val context: Context) : AiProvider, CodeGenModel, 
             val err = conn.errorStream?.bufferedReader()?.readText().orEmpty()
             Log.w(TAG, "Model list failed HTTP $code")
             GenLog.w("ChatGPT: model list error: ${describeApiError(err).take(200)}")
-            return null
+            return emptyList()
         }
         val raw = conn.inputStream.bufferedReader().readText()
-        val body = JSONObject(raw)
-        val models = body.optJSONArray("models") ?: JSONArray()
-        var first: String? = null
-        var listed: String? = null
+        val models = JSONObject(raw).optJSONArray("models") ?: JSONArray()
+        val out = mutableListOf<CatalogModel>()
+        val imageModels = mutableListOf<String>()
         for (i in 0 until models.length()) {
             val m = models.optJSONObject(i) ?: continue
             val slug = m.optString("slug").takeIf { it.isNotBlank() } ?: continue
-            if (first == null) first = slug
-            if (listed == null && m.optString("visibility") == "list") listed = slug
+            if (i == 0) GenLog.i("ChatGPT: catalog fields: ${m.keys().asSequence().toList().sorted().joinToString()}")
+            val modalities = listOf("input_modalities", "modalities", "supported_input_modalities")
+                .firstNotNullOfOrNull { k -> m.optJSONArray(k) }
+            val accepts = modalities?.let { a -> (0 until a.length()).any { a.optString(it).contains("image") } }
+            val effortArr = listOf("supported_reasoning_levels", "supported_reasoning_efforts", "reasoning_efforts")
+                .firstNotNullOfOrNull { k -> m.optJSONArray(k) }
+            val efforts = effortArr?.let { a -> (0 until a.length()).mapNotNull { j ->
+                a.optJSONObject(j)?.optString("effort")?.takeIf { it.isNotBlank() } ?: a.optString(j).takeIf { it.isNotBlank() && !it.startsWith("{") }
+            } }.orEmpty()
+            val outputs = m.optJSONArray("output_modalities")?.toString().orEmpty()
+            if (slug.contains("image", ignoreCase = true) || outputs.contains("image")) imageModels.add(slug)
+            out.add(CatalogModel(slug, m.optString("display_name").ifBlank { slug }, m.optString("visibility") == "list", accepts, efforts))
         }
-        val chosen = listed ?: first
-        Log.i(TAG, "ChatGPT model for generation: ${chosen ?: "none"} (${models.length()} in catalog)")
-        GenLog.i("ChatGPT: ${models.length()} model(s) in catalog (${raw.length} bytes, ${t.ms()} ms) → chosen ${chosen ?: "none"}")
-        cachedModelSlug = chosen
-        if (chosen != null) cache.edit().putString("slug", chosen).putLong("at", System.currentTimeMillis()).apply()
-        return chosen
+        GenLog.i("ChatGPT: ${models.length()} model(s) in catalog (${raw.length} bytes, ${t.ms()} ms); listed: " +
+            out.filter { it.listed }.joinToString { "${it.slug}[img=${it.acceptsImages ?: "?"}, effort=${it.reasoningLevels.joinToString("/").ifEmpty { "-" }}]" })
+        GenLog.i("ChatGPT: image-generation models in this account's catalog: ${imageModels.ifEmpty { listOf("none") }.joinToString()}")
+        cachedCatalog = out
+        if (out.isNotEmpty()) {
+            val arr = JSONArray()
+            out.forEach { c -> arr.put(JSONObject().put("slug", c.slug).put("name", c.displayName).put("listed", c.listed)
+                .apply { c.acceptsImages?.let { put("images", it) } }.put("effort", JSONArray(c.reasoningLevels))) }
+            context.getSharedPreferences(MODEL_CACHE_PREFS, Context.MODE_PRIVATE).edit()
+                .putString("catalog", arr.toString()).putLong("at", System.currentTimeMillis()).apply()
+        }
+        return out
     }
 
-    override suspend fun complete(instructions: String, input: String): ModelReply = withContext(Dispatchers.IO) {
-        GenLog.i("ChatGPT: complete() instructions=${instructions.length} chars, input=${input.length} chars")
+    override suspend fun complete(instructions: String, input: String): ModelReply =
+        complete(instructions, input, CallOptions())
+
+    override suspend fun complete(instructions: String, input: String, options: CallOptions): ModelReply = withContext(Dispatchers.IO) {
+        GenLog.i("ChatGPT: complete() ${options.purpose.ifBlank { "request" }} instructions=${instructions.length} chars, " +
+            "input=${input.length} chars, images=${options.images.size}${if (options.images.isEmpty()) "" else " (" + options.images.joinToString() + ")"}")
         val accessToken = getValidAccessToken()
             ?: return@withContext ModelReply.AuthRequired("ChatGPT is not signed in (or the session expired). Sign in again in AI accounts.")
         try {
-            val model = resolveModelSlug(accessToken)
+            val catalog = loadCatalog(accessToken)
+            val pinned = ModelSettings(context).chatGptPinned()
+            val pick = ModelPicker.pick(catalog, options.tier, pinned)
                 ?: return@withContext ModelReply.Failed("ChatGPT returned no models for this account (GET /v1/models).")
-            val body = JSONObject().apply {
-                put("model", model)
-                put("instructions", instructions)
-                put("input", JSONArray().put(JSONObject().put("role", "user").put("content", input)))
-                put("store", false)
-                put("stream", true)
+            val model = catalog.find { it.slug == pick.slug }
+            GenLog.i("ChatGPT: model ${pick.slug} (tier ${options.tier}: ${options.reason.ifBlank { "default" }}; ${pick.why}" +
+                (pick.effort?.let { "; reasoning effort $it" } ?: "") + ")")
+            val notices = mutableListOf<String>()
+            var images = options.images
+            if (images.isNotEmpty() && model?.acceptsImages == false) {
+                notices.add("${model.displayName} does not accept images, so the ${images.size} reference image(s) were not sent.")
+                GenLog.w("ChatGPT: ${pick.slug} does not accept images → sending text only")
+                images = emptyList()
             }
-            val payload = body.toString()
-            GenLog.i("ChatGPT: POST /v1/responses model=$model stream=true store=false body=${payload.length} chars")
-            val t = StepTimer()
-            val conn = (URL(RESPONSES_URL).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = STREAM_READ_TIMEOUT_MS
-                setRequestProperty("Authorization", "Bearer $accessToken")
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("Accept", "text/event-stream")
-                doOutput = true
+            var effort = pick.effort
+            var reply = send(accessToken, pick.slug, instructions, input, images, effort)
+            if (reply is SendResult.BadRequest && images.isNotEmpty() && reply.message.contains("image", ignoreCase = true)) {
+                GenLog.w("ChatGPT: the model rejected the images (${reply.message.take(120)}) → retrying without them")
+                notices.add("The model rejected the reference image(s); continuing with text only.")
+                images = emptyList()
+                reply = send(accessToken, pick.slug, instructions, input, images, effort)
             }
-            conn.outputStream.bufferedWriter().use { it.write(payload) }
-            GenLog.i("ChatGPT: request sent in ${t.ms()} ms; waiting for HTTP status…")
-            val code = conn.responseCode
-            GenLog.i("ChatGPT: /v1/responses HTTP $code after ${t.ms()} ms (${conn.contentType ?: "no content-type"})")
-            if (code == 401) {
-                Log.w(TAG, "Responses request rejected HTTP 401")
-                return@withContext ModelReply.AuthRequired("ChatGPT rejected the session (HTTP 401). Sign in again in AI accounts.")
+            if (reply is SendResult.BadRequest && effort != null && reply.message.contains("reasoning", ignoreCase = true)) {
+                GenLog.w("ChatGPT: reasoning effort rejected → retrying with the default")
+                effort = null
+                reply = send(accessToken, pick.slug, instructions, input, images, effort)
             }
-            if (code != 200) {
-                val err = conn.errorStream?.bufferedReader()?.readText().orEmpty()
-                Log.w(TAG, "Responses request failed HTTP $code")
-                forgetModelChoice()
-                GenLog.w("ChatGPT: /v1/responses error: ${describeApiError(err).take(300)}")
-                return@withContext ModelReply.Failed("ChatGPT HTTP $code: ${describeApiError(err)}")
-            }
-            val text = StringBuilder()
-            var completed = false
-            var finalText: String? = null
-            var failure: String? = null
-            var events = 0
-            val counts = linkedMapOf<String, Int>()
-            conn.inputStream.bufferedReader().useLines { lines ->
-                for (line in lines) {
-                    if (!line.startsWith("data:")) continue
-                    val data = line.removePrefix("data:").trim()
-                    if (data.isEmpty() || data == "[DONE]") continue
-                    val event = try { JSONObject(data) } catch (e: Exception) { continue }
-                    val type = event.optString("type").ifBlank { "?" }
-                    events++
-                    counts[type] = (counts[type] ?: 0) + 1
-                    if (events == 1) GenLog.i("ChatGPT: first SSE event '$type' after ${t.ms()} ms")
-                    if (events % SSE_LOG_EVERY == 0) {
-                        GenLog.i("ChatGPT: $events SSE events, ${text.length} chars so far, ${t.ms()} ms · $counts")
-                    }
-                    when (type) {
-                        "response.output_text.delta" -> {
-                            text.append(event.optString("delta"))
-                            onChars?.invoke(text.length)
-                        }
-                        "response.completed" -> {
-                            completed = true
-                            GenLog.i("ChatGPT: response.completed after ${t.ms()} ms, $events events")
-                            finalText = extractOutputText(event.optJSONObject("response"))
-                        }
-                        "response.failed" -> {
-                            val e = event.optJSONObject("response")?.optJSONObject("error")
-                            failure = if (e != null) "${e.optString("code")}: ${e.optString("message")}" else "response.failed"
-                        }
-                        "response.incomplete" -> failure = "response incomplete (" +
-                            (event.optJSONObject("response")?.optJSONObject("incomplete_details")?.optString("reason") ?: "unknown") + ")"
-                        "error" -> failure = event.optString("message").ifBlank { event.optString("code", "error") }
-                    }
+            when (reply) {
+                is SendResult.Done -> reply.reply.let { r -> if (r is ModelReply.Text) r.copy(model = pick.slug, notices = notices) else r }
+                is SendResult.BadRequest -> {
+                    forgetModelChoice()
+                    ModelReply.Failed("ChatGPT HTTP 400: ${reply.message}")
                 }
             }
-            GenLog.i("ChatGPT: stream closed after ${t.ms()} ms · events=$events · $counts · text=${text.length} chars")
-            if (failure != null) {
-                GenLog.w("ChatGPT: stream reported failure: ${failure!!.take(300)}")
-                return@withContext ModelReply.Failed("ChatGPT: $failure")
-            }
-            if (!completed) return@withContext ModelReply.NetworkError("The ChatGPT stream ended before response.completed.")
-            val out = if (text.isNotEmpty()) text.toString() else finalText.orEmpty()
-            if (out.isBlank()) ModelReply.Failed("ChatGPT returned an empty reply.") else ModelReply.Text(out)
         } catch (e: ChatGptAuthRejected) {
             Log.w(TAG, "Model list rejected HTTP ${e.httpCode}")
             ModelReply.AuthRequired("ChatGPT rejected the session (HTTP ${e.httpCode}). Sign in again in AI accounts.")
         } catch (e: java.io.IOException) {
             Log.w(TAG, "Network error during generation: ${e.javaClass.simpleName}")
             GenLog.w("ChatGPT: network error", e)
-            val what = if (e is java.net.SocketTimeoutException) "timed out" else e.javaClass.simpleName
-            ModelReply.NetworkError("Network error talking to ChatGPT ($what). Check your connection and try again.")
+            val what = if (e is java.net.SocketTimeoutException) "no data for ${STREAM_READ_TIMEOUT_MS / 1000} s (timed out)" else e.javaClass.simpleName
+            ModelReply.NetworkError("Network error talking to ChatGPT ($what) after ${lastChars} characters. Check your connection and try again.")
         } catch (e: org.json.JSONException) {
             GenLog.w("ChatGPT: unexpected response JSON", e)
             ModelReply.Failed("ChatGPT sent a response AppForge could not read (${e.javaClass.simpleName}).")
         }
     }
 
+    @Volatile private var lastChars = 0
+
+    private sealed class SendResult {
+        data class Done(val reply: ModelReply) : SendResult()
+        data class BadRequest(val message: String) : SendResult()
+    }
+
+    private fun send(accessToken: String, model: String, instructions: String, input: String,
+                     images: List<ImageInput>, effort: String?): SendResult {
+        lastChars = 0
+        val content: Any = if (images.isEmpty()) input else JSONArray().apply {
+            put(JSONObject().put("type", "input_text").put("text", input))
+            images.forEach { img -> put(JSONObject().put("type", "input_image").put("image_url", img.dataUrl()).put("detail", "auto")) }
+        }
+        val body = JSONObject().apply {
+            put("model", model)
+            put("instructions", instructions)
+            put("input", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+            effort?.let { put("reasoning", JSONObject().put("effort", it)) }
+            put("store", false)
+            put("stream", true)
+        }
+        val payload = body.toString()
+        GenLog.i("ChatGPT: POST /v1/responses model=$model stream=true store=false body=${payload.length} chars" +
+            (if (images.isEmpty()) "" else " (incl. ${images.size} image(s), ${images.sumOf { it.bytes.size } / 1024} KB)") +
+            (effort?.let { " effort=$it" } ?: ""))
+        val t = StepTimer()
+        val conn = (URL(RESPONSES_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = STREAM_READ_TIMEOUT_MS
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "text/event-stream")
+            doOutput = true
+        }
+        conn.outputStream.bufferedWriter().use { it.write(payload) }
+        GenLog.i("ChatGPT: request sent in ${t.ms()} ms; waiting for HTTP status…")
+        val code = conn.responseCode
+        GenLog.i("ChatGPT: /v1/responses HTTP $code after ${t.ms()} ms (${conn.contentType ?: "no content-type"})")
+        if (code == 401) {
+            Log.w(TAG, "Responses request rejected HTTP 401")
+            return SendResult.Done(ModelReply.AuthRequired("ChatGPT rejected the session (HTTP 401). Sign in again in AI accounts."))
+        }
+        if (code != 200) {
+            val err = conn.errorStream?.bufferedReader()?.readText().orEmpty()
+            Log.w(TAG, "Responses request failed HTTP $code")
+            GenLog.w("ChatGPT: /v1/responses error: ${describeApiError(err).take(300)}")
+            if (code == 400) return SendResult.BadRequest(describeApiError(err))
+            forgetModelChoice()
+            return SendResult.Done(ModelReply.Failed("ChatGPT HTTP $code: ${describeApiError(err)}"))
+        }
+        val text = StringBuilder()
+        var completed = false
+        var finalText: String? = null
+        var failure: String? = null
+        var events = 0
+        val counts = linkedMapOf<String, Int>()
+        conn.inputStream.bufferedReader().useLines { lines ->
+            for (line in lines) {
+                if (!line.startsWith("data:")) continue
+                val data = line.removePrefix("data:").trim()
+                if (data.isEmpty() || data == "[DONE]") continue
+                val event = try { JSONObject(data) } catch (e: Exception) { continue }
+                val type = event.optString("type").ifBlank { "?" }
+                events++
+                counts[type] = (counts[type] ?: 0) + 1
+                if (events == 1) GenLog.i("ChatGPT: first SSE event '$type' after ${t.ms()} ms")
+                if (events % SSE_LOG_EVERY == 0) {
+                    GenLog.i("ChatGPT: $events SSE events, ${text.length} chars so far, ${t.ms()} ms · $counts")
+                }
+                when (type) {
+                    "response.output_text.delta" -> {
+                        text.append(event.optString("delta"))
+                        lastChars = text.length
+                        onChars?.invoke(text.length)
+                    }
+                    "response.completed" -> {
+                        completed = true
+                        GenLog.i("ChatGPT: response.completed after ${t.ms()} ms, $events events")
+                        finalText = extractOutputText(event.optJSONObject("response"))
+                    }
+                    "response.failed" -> {
+                        val e = event.optJSONObject("response")?.optJSONObject("error")
+                        failure = if (e != null) "${e.optString("code")}: ${e.optString("message")}" else "response.failed"
+                    }
+                    "response.incomplete" -> failure = "response incomplete (" +
+                        (event.optJSONObject("response")?.optJSONObject("incomplete_details")?.optString("reason") ?: "unknown") + ")"
+                    "error" -> failure = event.optString("message").ifBlank { event.optString("code", "error") }
+                }
+            }
+        }
+        GenLog.i("ChatGPT: stream closed after ${t.ms()} ms · events=$events · $counts · text=${text.length} chars")
+        if (failure != null) {
+            GenLog.w("ChatGPT: stream reported failure: ${failure!!.take(300)}")
+            return SendResult.Done(ModelReply.Failed("ChatGPT: $failure"))
+        }
+        if (!completed) return SendResult.Done(ModelReply.NetworkError(
+            "The ChatGPT stream ended before response.completed (after ${text.length} characters)."))
+        val out = if (text.isNotEmpty()) text.toString() else finalText.orEmpty()
+        return SendResult.Done(if (out.isBlank()) ModelReply.Failed("ChatGPT returned an empty reply.") else ModelReply.Text(out))
+    }
+
     private fun forgetModelChoice() {
-        cachedModelSlug = null
+        cachedCatalog = null
         context.getSharedPreferences(MODEL_CACHE_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 

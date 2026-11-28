@@ -41,7 +41,8 @@ fun SettingsScreen(
     onOpenHostPermissions: () -> Unit,
     onOpenNotifications: () -> Unit = {},
     onOpenGenerationLog: () -> Unit = {},
-    contentPadding: PaddingValues = PaddingValues()
+    contentPadding: PaddingValues = PaddingValues(),
+    onOpenAiModel: () -> Unit = {}
 ) {
     val c = AfTheme.colors
     val s = AfTheme.spacing
@@ -78,6 +79,11 @@ fun SettingsScreen(
                     title = "AI accounts",
                     subtitle = "ChatGPT, OpenRouter, API keys",
                     onClick = onOpenAiAccounts
+                )
+                AfListRow(
+                    title = "AI model",
+                    subtitle = "Auto (by app complexity) or pin a model",
+                    onClick = onOpenAiModel
                 )
                 AfListRow(
                     title = "AppForge permissions",

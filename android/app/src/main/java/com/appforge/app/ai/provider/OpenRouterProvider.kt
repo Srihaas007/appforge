@@ -586,8 +586,31 @@ class OpenRouterProvider(private val context: Context) : AiProvider, CodeGenMode
     }
 
     /** Code generation with the user's own OpenRouter key (OpenAI-compatible chat completions). Keys are never logged. */
-    override suspend fun complete(instructions: String, input: String): ModelReply = withContext(Dispatchers.IO) {
-        GenLog.i("OpenRouter: complete() model=$selectedModel instructions=${instructions.length} chars, input=${input.length} chars")
+    override suspend fun complete(instructions: String, input: String): ModelReply =
+        complete(instructions, input, com.appforge.app.ai.generation.CallOptions())
+
+    /**
+     * OpenRouter has no per-plan catalog here: Auto uses the model chosen in AI accounts for every
+     * tier. Reference images are sent as image_url parts (vision models); if the model rejects
+     * them, AppForge retries once with text only.
+     */
+    override suspend fun complete(instructions: String, input: String, options: com.appforge.app.ai.generation.CallOptions): ModelReply {
+        val r = completeOnce(instructions, input, options.images, options)
+        if (r is ModelReply.Failed && options.images.isNotEmpty() && r.message.contains("HTTP 4")) {
+            GenLog.w("OpenRouter: request with images failed (${r.message.take(120)}) → retrying text only")
+            val again = completeOnce(instructions, input, emptyList(), options)
+            return if (again is ModelReply.Text) again.copy(notices = listOf(
+                "$selectedModel did not accept the reference image(s) (no vision?); continued with text only.")) else again
+        }
+        return r
+    }
+
+    private suspend fun completeOnce(
+        instructions: String, input: String, images: List<com.appforge.app.ai.generation.ImageInput>,
+        options: com.appforge.app.ai.generation.CallOptions
+    ): ModelReply = withContext(Dispatchers.IO) {
+        GenLog.i("OpenRouter: complete() ${options.purpose.ifBlank { "request" }} model=$selectedModel (Auto = your chosen model; tier ${options.tier}: ${options.reason.ifBlank { "default" }}) " +
+            "instructions=${instructions.length} chars, input=${input.length} chars, images=${images.size}")
         val apiKey = encryptedPrefs.getString(KEY_API_KEY, null)
             ?: return@withContext ModelReply.AuthRequired("OpenRouter is not connected. Sign in in AI accounts.")
         try {
@@ -596,7 +619,10 @@ class OpenRouterProvider(private val context: Context) : AiProvider, CodeGenMode
                 put("stream", false)
                 put("messages", JSONArray()
                     .put(JSONObject().put("role", "system").put("content", instructions))
-                    .put(JSONObject().put("role", "user").put("content", input)))
+                    .put(JSONObject().put("role", "user").put("content", if (images.isEmpty()) input else JSONArray().apply {
+                        put(JSONObject().put("type", "text").put("text", input))
+                        images.forEach { img -> put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", img.dataUrl()))) }
+                    })))
             }
             val conn = (URL(CHAT_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -630,7 +656,7 @@ class OpenRouterProvider(private val context: Context) : AiProvider, CodeGenMode
             val text = resp.optJSONArray("choices")?.optJSONObject(0)
                 ?.optJSONObject("message")?.optString("content").orEmpty()
             GenLog.i("OpenRouter: reply ${text.length} chars in ${t.ms()} ms")
-            if (text.isBlank()) ModelReply.Failed("OpenRouter returned an empty reply.") else ModelReply.Text(text)
+            if (text.isBlank()) ModelReply.Failed("OpenRouter returned an empty reply.") else ModelReply.Text(text, model = selectedModel)
         } catch (e: java.io.IOException) {
             Log.w(TAG, "Network error during generation: ${e.javaClass.simpleName}")
             GenLog.w("OpenRouter: network error", e)
