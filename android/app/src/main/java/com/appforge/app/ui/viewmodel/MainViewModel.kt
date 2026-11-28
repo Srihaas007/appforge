@@ -82,9 +82,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    /**
+     * Create a project from a natural-language prompt and start an on-device build.
+     * Package name is derived from a sanitized slug of [prompt].
+     */
+    fun createAndBuildFromPrompt(prompt: String) {
+        viewModelScope.launch {
+            try {
+                val slug = prompt
+                    .lowercase()
+                    .replace(Regex("[^a-z0-9]+"), "")
+                    .take(18)
+                    .ifBlank { "app" }
+                val name = prompt.trim().take(40).ifBlank { "New App" }
+                val packageName = "com.appforge.generated.$slug"
+                val project = projectManager.createProject(name, packageName)
+                buildProject(project.id)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to create from prompt", e)
+                _uiState.value = UiState.Error(e.message ?: "Failed to start build")
+            }
+        }
+    }
+
+    fun archiveProject(projectId: String) {
+        viewModelScope.launch {
+            try {
+                projectManager.deleteProject(projectId)
+                loadProjects()
+            } catch (e: Exception) {
+                Log.e(TAG, "Archive failed", e)
+            }
+        }
+    }
     
     fun buildProject(projectId: String) {
         viewModelScope.launch {
+            val notifier = (getApplication<Application>() as? AppForgeApplication)?.buildNotifier
             try {
                 val project = projectManager.getProject(projectId) ?: return@launch
                 
@@ -93,6 +128,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     progress = 0f,
                     stage = "Starting build..."
                 )
+                notifier?.notifyBuildProgress(project.name, "Starting build…", 0)
                 
                 buildEngine.build(BuildRequest(projectId)).collect { event ->
                     when (event) {
@@ -102,6 +138,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 progress = 0f,
                                 stage = "Build started"
                             )
+                            notifier?.notifyBuildProgress(project.name, "Build started", 5)
                         }
                         is BuildEvent.Progress -> {
                             _uiState.value = UiState.Building(
@@ -109,12 +146,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 progress = event.progress.progress,
                                 stage = stageName(event.progress.stage)
                             )
+                            notifier?.notifyBuildProgress(
+                                project.name,
+                                stageName(event.progress.stage),
+                                (event.progress.progress * 100).toInt()
+                            )
                         }
                         is BuildEvent.Completed -> {
                             projectManager.updateBuildResult(projectId, event.result)
+                            if (event.result.success) {
+                                notifier?.notifyBuildSucceeded(project.name)
+                                notifier?.notifyInstallReady(project.name)
+                            } else {
+                                notifier?.notifyBuildFailed(
+                                    project.name,
+                                    "Build completed with errors"
+                                )
+                            }
                             loadProjects()
                         }
                         is BuildEvent.Failed -> {
+                            notifier?.notifyBuildFailed(project.name, event.error.toString())
                             _uiState.value = UiState.Error("Build failed: ${event.error}")
                         }
                     }

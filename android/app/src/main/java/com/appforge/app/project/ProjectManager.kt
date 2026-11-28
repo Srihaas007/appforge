@@ -115,6 +115,11 @@ class ProjectManager(private val context: Context) {
     fun getBuildDir(projectId: String): File {
         return File(buildsDir, projectId).also { it.mkdirs() }
     }
+
+    fun deleteProject(projectId: String) {
+        File(projectsDir, projectId).deleteRecursively()
+        File(buildsDir, projectId).deleteRecursively()
+    }
     
     private fun createMinimalTemplate(projectDir: File, packageName: String, appName: String) {
         val srcDir = File(projectDir, "src/main/java/${packageName.replace('.', '/')}")

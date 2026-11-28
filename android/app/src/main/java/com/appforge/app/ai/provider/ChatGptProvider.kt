@@ -1,11 +1,13 @@
 package com.appforge.app.ai.provider
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.util.Log
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.appforge.app.MainActivity
+import com.appforge.app.auth.AuthExchangeService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,47 +15,30 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.net.HttpURLConnection
-import java.net.ServerSocket
 import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.*
+import java.util.Base64
+import java.util.UUID
 
 /**
- * ChatGPT provider using "Sign in with ChatGPT" OAuth.
- * 
- * Supported plans: Go, Plus, Pro, Business
- * NOT supported: Free plan
- * 
- * Flow:
- * 1. Start loopback server on 127.0.0.1
- * 2. Open OAuth URL in Custom Tab
- * 3. User approves in OpenAI's page
- * 4. Receive callback with auth code
- * 5. Exchange code for tokens
- * 6. Store tokens encrypted with Android Keystore
- * 7. Use Responses API for chat
+ * ChatGPT provider using "Sign in with ChatGPT" OAuth (PKCE + loopback).
+ *
+ * Flow (Samsung-safe):
+ * 1. Persist PKCE verifier/state; start loopback on 127.0.0.1
+ * 2. Open Custom Tab
+ * 3. Loopback receives code → HTML redirects to appforge://chatgpt/callback-done
+ * 4. Wait until MainActivity is foreground; exchange inside a short dataSync FGS
+ * 5. Retry DNS/network failures with backoff; keep code/verifier for Retry button
  */
 class ChatGptProvider(private val context: Context) : AiProvider {
-    
+
     companion object {
-        private const val TAG = "ChatGptProvider"
-        
-        // OAuth endpoints
-        private const val AUTH_URL = "https://auth.openai.com/api/accounts/authorize"
-        private const val TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token"
-        private const val RESPONSES_URL = "https://api.openai.com/v1/chat/completions"
-        
-        // OAuth parameters
-        private const val CLIENT_ID = "dynamic_agent_client"
-        private const val SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
-        private const val RESOURCE = "https://api.openai.com/v1"
-        
-        // Supported plans
+        private const val TAG = "AppForge-Auth"
+
         private val SUPPORTED_PLANS = setOf("go", "plus", "pro", "business", "team", "enterprise")
-        
+
         private const val PREFS_NAME = "chatgpt_auth"
         private const val KEY_ACCESS_TOKEN = "access_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
@@ -61,20 +46,28 @@ class ChatGptProvider(private val context: Context) : AiProvider {
         private const val KEY_EXPIRES_AT = "expires_at"
         private const val KEY_USER_INFO = "user_info"
         private const val KEY_HOST_ID = "host_id"
+        private const val KEY_ISSUED_CLIENT_ID = "issued_client_id"
+
+        private const val KEY_PENDING_STATE = "pending_oauth_state"
+        private const val KEY_PENDING_NONCE = "pending_oauth_nonce"
+        private const val KEY_PENDING_VERIFIER = "pending_oauth_verifier"
+        private const val KEY_PENDING_REDIRECT = "pending_oauth_redirect"
+        private const val KEY_PENDING_CODE = "pending_oauth_code"
+        private const val KEY_PENDING_EXCHANGE_CLIENT = "pending_oauth_exchange_client"
     }
-    
+
     override val providerId = "chatgpt"
     override val displayName = "ChatGPT"
     override val requiresAuth = true
-    
+
     private val _authState = MutableStateFlow<AuthState>(AuthState.NotAuthenticated)
     override val authState: Flow<AuthState> = _authState
-    
+
     private val encryptedPrefs by lazy {
         val masterKey = MasterKey.Builder(context)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
-        
+
         EncryptedSharedPreferences.create(
             context,
             PREFS_NAME,
@@ -83,22 +76,23 @@ class ChatGptProvider(private val context: Context) : AiProvider {
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
         )
     }
-    
-    // OAuth state
-    private var pendingState: String? = null
-    private var pendingNonce: String? = null
-    private var pendingVerifier: String? = null
-    private var callbackServer: ServerSocket? = null
-    
+
+    private var loopbackServer: OAuthLoopbackServer? = null
+
     init {
-        // Check for existing auth
         checkExistingAuth()
     }
-    
+
+    fun hasPendingExchange(): Boolean {
+        val code = encryptedPrefs.getString(KEY_PENDING_CODE, null)
+        val verifier = encryptedPrefs.getString(KEY_PENDING_VERIFIER, null)
+        return !code.isNullOrBlank() && !verifier.isNullOrBlank()
+    }
+
     private fun checkExistingAuth() {
         val accessToken = encryptedPrefs.getString(KEY_ACCESS_TOKEN, null)
         val userInfoJson = encryptedPrefs.getString(KEY_USER_INFO, null)
-        
+
         if (accessToken != null && userInfoJson != null) {
             try {
                 val userInfo = parseUserInfo(JSONObject(userInfoJson))
@@ -111,120 +105,297 @@ class ChatGptProvider(private val context: Context) : AiProvider {
                     )
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error parsing stored user info", e)
+                Log.w(TAG, "Error parsing stored user info: ${e.message}")
                 _authState.value = AuthState.NotAuthenticated
             }
         }
     }
-    
+
     override suspend fun isAuthenticated(): Boolean {
         return _authState.value is AuthState.Authenticated
     }
-    
+
     override suspend fun getUserInfo(): UserInfo? {
         return (_authState.value as? AuthState.Authenticated)?.userInfo
     }
-    
+
     /**
-     * Start the Sign in with ChatGPT flow.
-     * Returns the URI to open in a Custom Tab.
+     * Full Sign in with ChatGPT flow (loopback → deep-link return → foreground exchange).
      */
-    fun startSignIn(): Uri {
-        // Generate PKCE values
-        pendingState = generateRandomString(32)
-        pendingNonce = generateRandomString(32)
-        pendingVerifier = generateRandomString(43)
-        val codeChallenge = generateCodeChallenge(pendingVerifier!!)
-        
-        // Get or create host ID (persistent per install)
-        val hostId = getOrCreateHostId()
-        
-        // Build OAuth URL
-        return Uri.parse(AUTH_URL).buildUpon()
-            .appendQueryParameter("response_type", "code")
-            .appendQueryParameter("client_id", CLIENT_ID)
-            .appendQueryParameter("redirect_uri", "http://127.0.0.1/auth/callback")
-            .appendQueryParameter("scope", SCOPES)
-            .appendQueryParameter("state", pendingState)
-            .appendQueryParameter("nonce", pendingNonce)
-            .appendQueryParameter("code_challenge", codeChallenge)
-            .appendQueryParameter("code_challenge_method", "S256")
-            .appendQueryParameter("resource", RESOURCE)
-            .appendQueryParameter("agent_name_hint", "AppForge")
-            .appendQueryParameter("ext_agent_host_id", hostId)
-            .build()
-    }
-    
-    /**
-     * Handle the OAuth callback.
-     * Call this when the loopback server receives the callback.
-     */
-    suspend fun handleCallback(uri: Uri): Boolean = withContext(Dispatchers.IO) {
+    suspend fun signIn(launchBrowser: (Uri) -> Unit): Boolean = withContext(Dispatchers.IO) {
+        val server = OAuthLoopbackServer.forChatGpt()
+        loopbackServer = server
+
         try {
             _authState.value = AuthState.Authenticating
-            
-            // Validate state
-            val state = uri.getQueryParameter("state")
-            if (state != pendingState) {
-                _authState.value = AuthState.Error("Invalid OAuth state")
-                return@withContext false
+            Log.i(TAG, "Starting Sign in with ChatGPT")
+            clearPendingExchange()
+
+            val redirectUri = server.start()
+            val state = generateRandomString(32)
+            val nonce = generateRandomString(32)
+            val verifier = generateRandomString(43)
+            val codeChallenge = generateCodeChallenge(verifier)
+            val hostId = getOrCreateHostId()
+
+            val savedClientId = encryptedPrefs.getString(KEY_ISSUED_CLIENT_ID, null)
+            val isInitial = savedClientId.isNullOrBlank()
+            val clientId = if (isInitial) {
+                ChatGptAuthUrlBuilder.DYNAMIC_CLIENT_ID
+            } else {
+                savedClientId!!
             }
-            
-            // Check for error
-            val error = uri.getQueryParameter("error")
-            if (error != null) {
-                val description = uri.getQueryParameter("error_description") ?: error
-                _authState.value = AuthState.Error(description)
-                return@withContext false
-            }
-            
-            // Get authorization code
-            val code = uri.getQueryParameter("code")
-            if (code == null) {
-                _authState.value = AuthState.Error("No authorization code received")
-                return@withContext false
-            }
-            
-            // Exchange code for tokens
-            val tokens = exchangeCodeForTokens(code)
-            if (tokens == null) {
-                _authState.value = AuthState.Error("Failed to exchange authorization code")
-                return@withContext false
-            }
-            
-            // Validate ID token and extract user info
-            val userInfo = validateAndExtractUserInfo(tokens)
-            if (userInfo == null) {
-                _authState.value = AuthState.Error("Failed to validate ID token")
-                return@withContext false
-            }
-            
-            // Check if plan is supported
-            if (!userInfo.isPlanSupported) {
-                _authState.value = AuthState.UnsupportedPlan(
-                    planName = userInfo.plan ?: "Free",
-                    suggestion = "Your ChatGPT Free plan doesn't include third-party app access. Try OpenRouter's free models instead."
+
+            encryptedPrefs.edit()
+                .putString(KEY_PENDING_STATE, state)
+                .putString(KEY_PENDING_NONCE, nonce)
+                .putString(KEY_PENDING_VERIFIER, verifier)
+                .putString(KEY_PENDING_REDIRECT, redirectUri)
+                .apply()
+
+            Log.i(
+                TAG,
+                "Authorize params: initialRegistration=$isInitial " +
+                    "clientIdType=${if (isInitial) "dynamic_agent_client" else "issued"} " +
+                    "redirect_uri=$redirectUri hostIdPresent=true"
+            )
+
+            val authUri = ChatGptAuthUrlBuilder.buildAuthorizeUri(
+                ChatGptAuthUrlBuilder.AuthorizeParams(
+                    clientId = clientId,
+                    redirectUri = redirectUri,
+                    state = state,
+                    nonce = nonce,
+                    codeChallenge = codeChallenge,
+                    hostId = hostId,
+                    isInitialRegistration = isInitial,
+                    idTokenHint = encryptedPrefs.getString(KEY_ID_TOKEN, null)
+                        ?.takeIf { !isInitial },
+                    loginHint = null
                 )
+            )
+
+            Log.i(
+                TAG,
+                "Launching Custom Tab authorize URL host=${authUri.host} " +
+                    "path=${authUri.path} redirect_uri=$redirectUri"
+            )
+
+            withContext(Dispatchers.Main) {
+                launchBrowser(authUri)
+            }
+
+            val callback = server.awaitCallback()
+            server.stop()
+            loopbackServer = null
+
+            val expectedState = encryptedPrefs.getString(KEY_PENDING_STATE, null)
+            if (callback.state != expectedState) {
+                Log.w(TAG, "OAuth state mismatch")
+                _authState.value = AuthState.Error("Invalid OAuth state", isRecoverable = false)
+                clearPendingExchange()
                 return@withContext false
             }
-            
-            // Store tokens
-            storeTokens(tokens, userInfo)
-            
-            _authState.value = AuthState.Authenticated(userInfo)
-            return@withContext true
-            
+
+            if (callback.error != null) {
+                val desc = callback.errorDescription ?: callback.error
+                Log.w(TAG, "OAuth error from callback: ${callback.error}")
+                _authState.value = AuthState.Error(desc, isRecoverable = false)
+                clearPendingExchange()
+                return@withContext false
+            }
+
+            val code = callback.code
+            if (code.isNullOrBlank()) {
+                Log.w(TAG, "No authorization code in callback")
+                _authState.value = AuthState.Error("No authorization code received", isRecoverable = false)
+                clearPendingExchange()
+                return@withContext false
+            }
+
+            val exchangeClientId = when {
+                !callback.issuedClientId.isNullOrBlank() -> {
+                    if (callback.issuedClientId == ChatGptAuthUrlBuilder.DYNAMIC_CLIENT_ID) {
+                        Log.w(TAG, "Callback returned dynamic_agent_client; rejecting")
+                        _authState.value = AuthState.Error("Invalid issued client ID", isRecoverable = false)
+                        clearPendingExchange()
+                        return@withContext false
+                    }
+                    if (!isInitial && callback.issuedClientId != savedClientId) {
+                        Log.w(TAG, "Callback client_id does not match saved registration")
+                        _authState.value = AuthState.Error("Client ID mismatch", isRecoverable = false)
+                        clearPendingExchange()
+                        return@withContext false
+                    }
+                    Log.i(TAG, "Saving issued client_id from callback (prefix=${callback.issuedClientId.take(8)}…)")
+                    encryptedPrefs.edit()
+                        .putString(KEY_ISSUED_CLIENT_ID, callback.issuedClientId)
+                        .apply()
+                    callback.issuedClientId
+                }
+                !isInitial -> savedClientId!!
+                else -> {
+                    Log.w(TAG, "New registration callback missing issued client_id")
+                    _authState.value = AuthState.Error(
+                        "Registration incomplete — missing client_id",
+                        isRecoverable = false
+                    )
+                    clearPendingExchange()
+                    return@withContext false
+                }
+            }
+
+            // Persist code for foreground exchange / Retry (never log the code)
+            encryptedPrefs.edit()
+                .putString(KEY_PENDING_CODE, code)
+                .putString(KEY_PENDING_EXCHANGE_CLIENT, exchangeClientId)
+                .apply()
+            Log.i(TAG, "ChatGPT loopback code persisted; bringing app to foreground for exchange")
+
+            bringAppToForeground("appforge://chatgpt/callback-done")
+            AppForegroundGate.awaitForeground(timeoutMs = 45_000L)
+
+            return@withContext completePendingExchange(reason = "post-loopback")
         } catch (e: Exception) {
-            Log.e(TAG, "OAuth callback error", e)
-            _authState.value = AuthState.Error(e.message ?: "Authentication failed")
+            Log.w(TAG, "Sign-in failed: ${e.javaClass.simpleName}: ${e.message}")
+            val recoverable = hasPendingExchange()
+            _authState.value = AuthState.Error(
+                e.message ?: "Authentication failed",
+                isRecoverable = recoverable
+            )
             return@withContext false
         } finally {
-            pendingState = null
-            pendingNonce = null
-            pendingVerifier = null
+            try {
+                server.stop()
+            } catch (_: Exception) {
+            }
+            loopbackServer = null
         }
     }
-    
+
+    /**
+     * Retry a persisted code exchange after a transient DNS/network failure.
+     */
+    suspend fun retryPendingExchange(): Boolean {
+        if (!hasPendingExchange()) {
+            _authState.value = AuthState.Error(
+                "Nothing to retry — start Sign in with ChatGPT again.",
+                isRecoverable = false
+            )
+            return false
+        }
+        _authState.value = AuthState.Authenticating
+        AppForegroundGate.awaitForeground(timeoutMs = 15_000L)
+        return completePendingExchange(reason = "retry")
+    }
+
+    private suspend fun completePendingExchange(reason: String): Boolean = withContext(Dispatchers.IO) {
+        Log.i(TAG, "ChatGPT token exchange starting reason=$reason foreground=${AppForegroundGate.isForeground()}")
+        _authState.value = AuthState.Authenticating
+
+        val code = encryptedPrefs.getString(KEY_PENDING_CODE, null)
+        val verifier = encryptedPrefs.getString(KEY_PENDING_VERIFIER, null)
+        val redirectUri = encryptedPrefs.getString(KEY_PENDING_REDIRECT, null)
+        val clientId = encryptedPrefs.getString(KEY_PENDING_EXCHANGE_CLIENT, null)
+        val nonce = encryptedPrefs.getString(KEY_PENDING_NONCE, null)
+
+        if (code.isNullOrBlank() || verifier.isNullOrBlank() ||
+            redirectUri.isNullOrBlank() || clientId.isNullOrBlank()
+        ) {
+            Log.w(TAG, "Pending exchange missing fields")
+            _authState.value = AuthState.Error(
+                "Sign-in session incomplete. Please sign in again.",
+                isRecoverable = false
+            )
+            clearPendingExchange()
+            return@withContext false
+        }
+
+        var tokens: JSONObject? = null
+        var exchangeError: String? = null
+
+        val ran = AuthExchangeService.runExchange(context.applicationContext) {
+            try {
+                tokens = NetworkRetry.withBackoff(attempts = 4, label = "ChatGPT token exchange") {
+                    exchangeCodeForTokens(
+                        code = code,
+                        codeVerifier = verifier,
+                        redirectUri = redirectUri,
+                        clientId = clientId
+                    ) ?: throw java.io.IOException("Token exchange returned null")
+                }
+            } catch (e: Exception) {
+                exchangeError = e.message ?: e.javaClass.simpleName
+                Log.w(TAG, "ChatGPT exchange exhausted retries: $exchangeError")
+            }
+        }
+
+        if (!ran || tokens == null) {
+            val msg = exchangeError
+                ?: "Could not reach auth.openai.com. Check Wi‑Fi, return to AppForge, then tap Retry."
+            _authState.value = AuthState.Error(msg, isRecoverable = true)
+            return@withContext false
+        }
+
+        val userInfo = validateAndExtractUserInfo(tokens!!, expectedNonce = nonce)
+        if (userInfo == null) {
+            _authState.value = AuthState.Error("Failed to validate ID token", isRecoverable = false)
+            clearPendingExchange()
+            return@withContext false
+        }
+
+        if (!userInfo.isPlanSupported) {
+            Log.w(TAG, "Unsupported ChatGPT plan: ${userInfo.plan}")
+            clearPendingExchange()
+            _authState.value = AuthState.UnsupportedPlan(
+                planName = userInfo.plan ?: "Free",
+                suggestion = "Your ChatGPT Free plan doesn't include third-party app access. Try OpenRouter's free models instead."
+            )
+            return@withContext false
+        }
+
+        storeTokens(tokens!!, userInfo)
+        clearPendingExchange()
+        Log.i(TAG, "Sign-in succeeded (plan=${userInfo.plan})")
+        _authState.value = AuthState.Authenticated(userInfo)
+        true
+    }
+
+    private fun bringAppToForeground(deepLink: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).apply {
+                setClass(context, MainActivity::class.java)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
+            }
+            context.startActivity(intent)
+            Log.i(TAG, "Requested MainActivity via deep link host=${Uri.parse(deepLink).host}")
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not bring app to foreground: ${e.message}")
+        }
+    }
+
+    private fun clearPendingExchange() {
+        encryptedPrefs.edit()
+            .remove(KEY_PENDING_STATE)
+            .remove(KEY_PENDING_NONCE)
+            .remove(KEY_PENDING_VERIFIER)
+            .remove(KEY_PENDING_REDIRECT)
+            .remove(KEY_PENDING_CODE)
+            .remove(KEY_PENDING_EXCHANGE_CLIENT)
+            .apply()
+    }
+
+    fun startSignIn(): Uri {
+        throw UnsupportedOperationException(
+            "Use signIn { uri -> CustomTabsIntent... } so the loopback listener starts before the tab opens"
+        )
+    }
+
     override suspend fun chat(
         messages: List<ChatMessage>,
         tools: List<ToolDefinition>,
@@ -235,125 +406,107 @@ class ChatGptProvider(private val context: Context) : AiProvider {
             emit(ChatResponse.Error("Not authenticated", "auth_required"))
             return@flow
         }
-        
+
         try {
-            // Build request body
             val requestBody = buildChatRequest(messages, tools, options)
-            
-            // Make API request
-            val url = URL(RESPONSES_URL)
+            val url = URL("https://api.openai.com/v1/chat/completions")
             val connection = url.openConnection() as HttpURLConnection
-            
+
             connection.apply {
                 requestMethod = "POST"
                 setRequestProperty("Authorization", "Bearer $accessToken")
                 setRequestProperty("Content-Type", "application/json")
                 doOutput = true
-                
                 if (options.stream) {
                     setRequestProperty("Accept", "text/event-stream")
                 }
             }
-            
+
             connection.outputStream.bufferedWriter().use {
                 it.write(requestBody.toString())
             }
-            
+
             if (connection.responseCode != 200) {
                 val error = connection.errorStream?.bufferedReader()?.readText()
-                emit(ChatResponse.Error(
-                    error ?: "API error: ${connection.responseCode}",
-                    connection.responseCode.toString()
-                ))
+                emit(
+                    ChatResponse.Error(
+                        error ?: "API error: ${connection.responseCode}",
+                        connection.responseCode.toString()
+                    )
+                )
                 return@flow
             }
-            
+
             if (options.stream) {
-                // Handle streaming response
                 connection.inputStream.bufferedReader().useLines { lines ->
                     for (line in lines) {
-                        if (line.startsWith("data: ")) {
-                            val data = line.removePrefix("data: ")
-                            if (data == "[DONE]") {
-                                emit(ChatResponse.Done(FinishReason.STOP))
-                                break
-                            }
-                            
-                            try {
-                                val event = JSONObject(data)
-                                val choice = event.getJSONArray("choices").getJSONObject(0)
-                                val delta = choice.optJSONObject("delta")
-                                
-                                if (delta != null) {
-                                    val content = delta.optString("content", "")
-                                    if (content.isNotEmpty()) {
-                                        emit(ChatResponse.TextDelta(content))
-                                    }
-                                    
-                                    // Handle tool calls
-                                    val toolCalls = delta.optJSONArray("tool_calls")
-                                    if (toolCalls != null && toolCalls.length() > 0) {
-                                        for (i in 0 until toolCalls.length()) {
-                                            val tc = toolCalls.getJSONObject(i)
-                                            val fn = tc.getJSONObject("function")
-                                            emit(ChatResponse.ToolCallRequest(ToolCall(
-                                                id = tc.getString("id"),
-                                                name = fn.getString("name"),
-                                                arguments = parseArguments(fn.getString("arguments"))
-                                            )))
-                                        }
+                        if (!line.startsWith("data: ")) continue
+                        val data = line.removePrefix("data: ")
+                        if (data == "[DONE]") {
+                            emit(ChatResponse.Done(FinishReason.STOP))
+                            break
+                        }
+                        try {
+                            val event = JSONObject(data)
+                            val choice = event.getJSONArray("choices").getJSONObject(0)
+                            val delta = choice.optJSONObject("delta")
+                            if (delta != null) {
+                                val content = delta.optString("content", "")
+                                if (content.isNotEmpty()) {
+                                    emit(ChatResponse.TextDelta(content))
+                                }
+                                val toolCalls = delta.optJSONArray("tool_calls")
+                                if (toolCalls != null) {
+                                    for (i in 0 until toolCalls.length()) {
+                                        val tc = toolCalls.getJSONObject(i)
+                                        val fn = tc.getJSONObject("function")
+                                        emit(
+                                            ChatResponse.ToolCallRequest(
+                                                ToolCall(
+                                                    id = tc.getString("id"),
+                                                    name = fn.getString("name"),
+                                                    arguments = parseArguments(fn.getString("arguments"))
+                                                )
+                                            )
+                                        )
                                     }
                                 }
-                                
-                                val finishReason = choice.optString("finish_reason", null)
-                                if (finishReason != null) {
-                                    emit(ChatResponse.Done(when (finishReason) {
-                                        "stop" -> FinishReason.STOP
-                                        "tool_calls" -> FinishReason.TOOL_CALLS
-                                        "length" -> FinishReason.LENGTH
-                                        else -> FinishReason.STOP
-                                    }))
-                                }
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Error parsing SSE event", e)
                             }
+                                if (choice.has("finish_reason") && !choice.isNull("finish_reason")) {
+                                    val finishReason = choice.getString("finish_reason")
+                                    emit(
+                                        ChatResponse.Done(
+                                            when (finishReason) {
+                                                "stop" -> FinishReason.STOP
+                                                "tool_calls" -> FinishReason.TOOL_CALLS
+                                                "length" -> FinishReason.LENGTH
+                                                else -> FinishReason.STOP
+                                            }
+                                        )
+                                    )
+                                }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "SSE parse error: ${e.message}")
                         }
                     }
                 }
             } else {
-                // Handle non-streaming response
                 val response = connection.inputStream.bufferedReader().readText()
                 val json = JSONObject(response)
                 val choice = json.getJSONArray("choices").getJSONObject(0)
                 val message = choice.getJSONObject("message")
-                
                 val content = message.optString("content", "")
                 if (content.isNotEmpty()) {
                     emit(ChatResponse.TextComplete(content))
                 }
-                
-                val toolCalls = message.optJSONArray("tool_calls")
-                if (toolCalls != null) {
-                    for (i in 0 until toolCalls.length()) {
-                        val tc = toolCalls.getJSONObject(i)
-                        val fn = tc.getJSONObject("function")
-                        emit(ChatResponse.ToolCallRequest(ToolCall(
-                            id = tc.getString("id"),
-                            name = fn.getString("name"),
-                            arguments = parseArguments(fn.getString("arguments"))
-                        )))
-                    }
-                }
-                
                 emit(ChatResponse.Done(FinishReason.STOP))
             }
-            
         } catch (e: Exception) {
-            Log.e(TAG, "Chat error", e)
+            Log.w(TAG, "Chat error: ${e.message}")
             emit(ChatResponse.Error(e.message ?: "Unknown error"))
         }
     }
-    
+
     override suspend fun signOut() {
         encryptedPrefs.edit()
             .remove(KEY_ACCESS_TOKEN)
@@ -361,123 +514,130 @@ class ChatGptProvider(private val context: Context) : AiProvider {
             .remove(KEY_ID_TOKEN)
             .remove(KEY_EXPIRES_AT)
             .remove(KEY_USER_INFO)
+            // Keep issued client_id + host_id so re-auth reuses registration
             .apply()
-        
+
+        Log.i(TAG, "Signed out (issued client_id retained for reauthorization)")
         _authState.value = AuthState.NotAuthenticated
     }
-    
+
     // ============================================================
-    // Private Helpers
+    // Private helpers
     // ============================================================
-    
+
     private fun getOrCreateHostId(): String {
         var hostId = encryptedPrefs.getString(KEY_HOST_ID, null)
         if (hostId == null) {
             hostId = "urn:uuid:${UUID.randomUUID()}"
             encryptedPrefs.edit().putString(KEY_HOST_ID, hostId).apply()
+            Log.i(TAG, "Created new ext_agent_host_id")
         }
         return hostId
     }
-    
+
     private fun generateRandomString(length: Int): String {
         val random = SecureRandom()
         val bytes = ByteArray(length)
         random.nextBytes(bytes)
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
     }
-    
+
     private fun generateCodeChallenge(verifier: String): String {
         val bytes = verifier.toByteArray(Charsets.US_ASCII)
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
     }
-    
-    private suspend fun exchangeCodeForTokens(code: String): JSONObject? = withContext(Dispatchers.IO) {
-        try {
-            val url = URL(TOKEN_URL)
-            val connection = url.openConnection() as HttpURLConnection
-            
-            connection.apply {
-                requestMethod = "POST"
-                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                doOutput = true
-            }
-            
-            val params = listOf(
-                "grant_type=authorization_code",
-                "code=$code",
-                "redirect_uri=http://127.0.0.1/auth/callback",
-                "client_id=$CLIENT_ID",
-                "code_verifier=$pendingVerifier"
-            ).joinToString("&")
-            
-            connection.outputStream.bufferedWriter().use {
-                it.write(params)
-            }
-            
-            if (connection.responseCode != 200) {
-                val error = connection.errorStream?.bufferedReader()?.readText()
-                Log.e(TAG, "Token exchange failed: $error")
-                return@withContext null
-            }
-            
-            val response = connection.inputStream.bufferedReader().readText()
-            return@withContext JSONObject(response)
-            
-        } catch (e: Exception) {
-            Log.e(TAG, "Token exchange error", e)
-            return@withContext null
+
+    private fun exchangeCodeForTokens(
+        code: String,
+        codeVerifier: String,
+        redirectUri: String,
+        clientId: String
+    ): JSONObject? {
+        val body = ChatGptAuthUrlBuilder.buildTokenExchangeBody(
+            code = code,
+            codeVerifier = codeVerifier,
+            redirectUri = redirectUri,
+            clientId = clientId
+        )
+
+        val url = URL(ChatGptAuthUrlBuilder.TOKEN_URL)
+        val connection = url.openConnection() as HttpURLConnection
+        connection.apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            connectTimeout = 20_000
+            readTimeout = 20_000
+            doOutput = true
         }
+
+        connection.outputStream.bufferedWriter().use { it.write(body) }
+
+        if (connection.responseCode != 200) {
+            Log.w(TAG, "Token exchange failed HTTP ${connection.responseCode}")
+            return null
+        }
+
+        val response = connection.inputStream.bufferedReader().readText()
+        Log.i(TAG, "Token exchange succeeded")
+        return JSONObject(response)
     }
-    
-    private fun validateAndExtractUserInfo(tokens: JSONObject): UserInfo? {
+
+    private fun validateAndExtractUserInfo(
+        tokens: JSONObject,
+        expectedNonce: String?
+    ): UserInfo? {
         try {
             val idToken = tokens.getString("id_token")
-            
-            // Decode ID token (JWT)
             val parts = idToken.split(".")
             if (parts.size != 3) return null
-            
+
             val payload = String(Base64.getUrlDecoder().decode(parts[1]))
             val claims = JSONObject(payload)
-            
-            // Validate nonce
+
             val nonce = claims.optString("nonce")
-            if (nonce != pendingNonce) {
-                Log.e(TAG, "Invalid nonce in ID token")
+            if (expectedNonce != null && nonce != expectedNonce) {
+                Log.w(TAG, "Invalid nonce in ID token")
                 return null
             }
-            
-            // Extract user info
+
             val sub = claims.getString("sub")
             val email = claims.optString("email")
             val name = claims.optString("name")
-            
-            // Check for chatgpt.tokens.use.direct scope
+
             val scopes = tokens.optString("scope", "").split(" ")
             val hasPlanAccess = "chatgpt.tokens.use.direct" in scopes
-            
-            // Determine plan from claims or scope
-            val plan = claims.optString("plan", 
+
+            val plan = claims.optString(
+                "plan",
                 if (hasPlanAccess) "plus" else "free"
             ).lowercase()
-            
-            val isPlanSupported = plan in SUPPORTED_PLANS
-            
+
+            // Free plan without plan-usage scope → unsupported
+            val isPlanSupported = if (!hasPlanAccess && (plan == "free" || plan.isBlank())) {
+                false
+            } else {
+                plan in SUPPORTED_PLANS || hasPlanAccess
+            }
+
+            Log.i(
+                TAG,
+                "ID token validated: hasPlanAccess=$hasPlanAccess plan=$plan supported=$isPlanSupported"
+            )
+
             return UserInfo(
                 id = sub,
                 email = email.takeIf { it.isNotEmpty() },
                 name = name.takeIf { it.isNotEmpty() },
-                plan = plan,
+                plan = plan.ifBlank { if (hasPlanAccess) "plus" else "free" },
                 isPlanSupported = isPlanSupported
             )
-            
         } catch (e: Exception) {
-            Log.e(TAG, "Error validating ID token", e)
+            Log.w(TAG, "ID token validation error: ${e.message}")
             return null
         }
     }
-    
+
     private fun parseUserInfo(json: JSONObject): UserInfo {
         return UserInfo(
             id = json.getString("id"),
@@ -487,11 +647,11 @@ class ChatGptProvider(private val context: Context) : AiProvider {
             isPlanSupported = json.optBoolean("isPlanSupported", true)
         )
     }
-    
+
     private fun storeTokens(tokens: JSONObject, userInfo: UserInfo) {
         val expiresIn = tokens.optLong("expires_in", 3600)
         val expiresAt = System.currentTimeMillis() + (expiresIn * 1000)
-        
+
         val userInfoJson = JSONObject().apply {
             put("id", userInfo.id)
             put("email", userInfo.email ?: "")
@@ -499,7 +659,7 @@ class ChatGptProvider(private val context: Context) : AiProvider {
             put("plan", userInfo.plan ?: "")
             put("isPlanSupported", userInfo.isPlanSupported)
         }
-        
+
         encryptedPrefs.edit()
             .putString(KEY_ACCESS_TOKEN, tokens.getString("access_token"))
             .putString(KEY_REFRESH_TOKEN, tokens.optString("refresh_token"))
@@ -508,19 +668,17 @@ class ChatGptProvider(private val context: Context) : AiProvider {
             .putString(KEY_USER_INFO, userInfoJson.toString())
             .apply()
     }
-    
+
     private suspend fun getValidAccessToken(): String? = withContext(Dispatchers.IO) {
         val accessToken = encryptedPrefs.getString(KEY_ACCESS_TOKEN, null)
         val expiresAt = encryptedPrefs.getLong(KEY_EXPIRES_AT, 0)
-        
         if (accessToken == null) return@withContext null
-        
-        // Check if token is expired (with 5 min buffer)
+
         if (System.currentTimeMillis() > expiresAt - 300_000) {
-            // Try to refresh
             val refreshToken = encryptedPrefs.getString(KEY_REFRESH_TOKEN, null)
-            if (refreshToken != null) {
-                val newTokens = refreshAccessToken(refreshToken)
+            val clientId = encryptedPrefs.getString(KEY_ISSUED_CLIENT_ID, null)
+            if (refreshToken != null && clientId != null) {
+                val newTokens = refreshAccessToken(refreshToken, clientId)
                 if (newTokens != null) {
                     val userInfo = (_authState.value as? AuthState.Authenticated)?.userInfo
                     if (userInfo != null) {
@@ -529,49 +687,49 @@ class ChatGptProvider(private val context: Context) : AiProvider {
                     }
                 }
             }
-            
-            // Refresh failed
+            Log.w(TAG, "Token refresh failed; signing out")
             _authState.value = AuthState.NotAuthenticated
             return@withContext null
         }
-        
+
         return@withContext accessToken
     }
-    
-    private suspend fun refreshAccessToken(refreshToken: String): JSONObject? = withContext(Dispatchers.IO) {
+
+    private suspend fun refreshAccessToken(
+        refreshToken: String,
+        clientId: String
+    ): JSONObject? = withContext(Dispatchers.IO) {
         try {
-            val url = URL(TOKEN_URL)
+            val url = URL(ChatGptAuthUrlBuilder.TOKEN_URL)
             val connection = url.openConnection() as HttpURLConnection
-            
             connection.apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
                 doOutput = true
             }
-            
+
             val params = listOf(
-                "grant_type=refresh_token",
-                "refresh_token=$refreshToken",
-                "client_id=$CLIENT_ID"
-            ).joinToString("&")
-            
-            connection.outputStream.bufferedWriter().use {
-                it.write(params)
+                "grant_type" to "refresh_token",
+                "refresh_token" to refreshToken,
+                "client_id" to clientId
+            ).joinToString("&") { (k, v) ->
+                "${Uri.encode(k)}=${Uri.encode(v)}"
             }
-            
+
+            connection.outputStream.bufferedWriter().use { it.write(params) }
+
             if (connection.responseCode != 200) {
+                Log.w(TAG, "Refresh failed HTTP ${connection.responseCode}")
                 return@withContext null
             }
-            
-            val response = connection.inputStream.bufferedReader().readText()
-            return@withContext JSONObject(response)
-            
+
+            return@withContext JSONObject(connection.inputStream.bufferedReader().readText())
         } catch (e: Exception) {
-            Log.e(TAG, "Token refresh error", e)
+            Log.w(TAG, "Refresh error: ${e.message}")
             return@withContext null
         }
     }
-    
+
     private fun buildChatRequest(
         messages: List<ChatMessage>,
         tools: List<ToolDefinition>,
@@ -580,9 +738,8 @@ class ChatGptProvider(private val context: Context) : AiProvider {
         return JSONObject().apply {
             put("model", "gpt-4")
             put("stream", options.stream)
-            put("store", false) // Required by SIWC
-            
-            // Convert messages
+            put("store", false)
+
             val messagesArray = JSONArray()
             for (msg in messages) {
                 messagesArray.put(JSONObject().apply {
@@ -594,8 +751,7 @@ class ChatGptProvider(private val context: Context) : AiProvider {
                 })
             }
             put("messages", messagesArray)
-            
-            // Convert tools if present
+
             if (tools.isNotEmpty()) {
                 val toolsArray = JSONArray()
                 for (tool in tools) {
@@ -626,7 +782,7 @@ class ChatGptProvider(private val context: Context) : AiProvider {
             }
         }
     }
-    
+
     private fun parseArguments(json: String): Map<String, Any?> {
         return try {
             val obj = JSONObject(json)
@@ -638,7 +794,7 @@ class ChatGptProvider(private val context: Context) : AiProvider {
                     else -> value
                 }
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             emptyMap()
         }
     }

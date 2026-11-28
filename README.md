@@ -14,44 +14,34 @@ AppForge is an Android app that enables users to create, compile, sign, and inst
 | Binary Manifest (AXML) | ✅ Tested |
 | APK Signing (Keystore) | ✅ Tested |
 | In-App Installation | ✅ Tested |
-| App Updates | ✅ Tested |
-| AI Code Generation | 🚧 Planned |
-| XML Resource Compilation | 🚧 Planned |
+| ChatGPT / OpenRouter sign-in | ✅ Implemented (device OAuth still user-verified) |
+| Home AI connection gate | ✅ Implemented |
+| Host permission re-read on resume | ✅ Implemented |
+| Build / permission notifications | ✅ Implemented |
+| XML Resource Compilation (AAPT2) | 🚧 Partial |
 | Kotlin Support | ⬜ Future |
 
-## Download
+Current debug build: **versionCode 6 / versionName 0.1.5**  
+UI: Material 3 AppForge theme (`AfColors` / `AfTypography` / `AfSpacing` / `AfShapes`) with dark, light, and system modes — see `docs/design/design-system.md`.  
+OAuth: ChatGPT + OpenRouter use `127.0.0.1` loopback, then `appforge://…/callback-done` to return to the foreground before token exchange (Samsung MARs-safe).
 
-**Option 1: GitHub Releases** (Recommended)
-- Download the latest APK from [Releases](../../releases)
+## Download / build locally
 
-**Option 2: CI Artifacts**
-- Go to [Actions](../../actions) > Latest "Build and Release" workflow
-- Download the `appforge-debug` artifact
-
-**Option 3: Build Locally**
 ```bash
-# Clone repository
-git clone <repo-url>
-cd appforge
-
-# Setup android.jar (required for ECJ compilation)
-./scripts/setup-android-jar.sh
-
-# Build
-cd android
-./gradlew assembleDebug
-
-# Install
-adb install app/build/outputs/apk/debug/app-debug.apk
+# From repo root
+./scripts/setup-android-jar.sh   # once — android.jar for ECJ
+./gradlew :android:app:assembleDebug
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 ## Quick Start
 
 1. **Install AppForge** on your Android device (API 26+)
-2. **Create a project** - tap the + button, enter a name
-3. **Build** - tap Build to compile on-device
-4. **Install** - tap Install to install the generated app
-5. **Launch** - open your newly created app!
+2. **Connect an AI account** (Settings → AI accounts: ChatGPT or OpenRouter)
+3. **Create a project** — tap +, enter a name
+4. **Build** — tap Build to compile on-device
+5. **Install** — tap Install to install the generated app
+6. **Launch** — open your newly created app!
 
 ## Requirements
 
@@ -120,7 +110,7 @@ android/
 
 - **Signing Keys**: Stored in Android Keystore (hardware-backed when available)
 - **Installation**: Via PackageInstaller with user approval, no silent installs
-- **API Keys**: Stored in EncryptedSharedPreferences (future)
+- **API Keys / OAuth**: EncryptedSharedPreferences + Android Keystore; PKCE verifiers persist across process death
 - **Generated Code**: User reviews before compilation
 
 ## Known Limitations
@@ -140,4 +130,4 @@ android/
 
 ## License
 
-MIT License - See [LICENSE](LICENSE) for details.
+Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).

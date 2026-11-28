@@ -1,185 +1,188 @@
 package com.appforge.app.ui.permissions
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.*
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.appforge.app.permissions.GeneratedAppPermissionReviewer
 import com.appforge.app.permissions.GeneratedAppPermissionReviewer.RiskLevel
+import com.appforge.app.ui.components.*
+import com.appforge.app.ui.theme.AfTheme
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class Decision { Approve, Deny }
+
 @Composable
 fun PermissionReviewScreen(
     result: GeneratedAppPermissionReviewer.ReviewResult,
     onApproveAndContinue: (approvedPermissions: Set<String>) -> Unit,
     onCancel: () -> Unit
 ) {
-    val approved = remember {
-        mutableStateMapOf<String, Boolean>().apply {
+    val c = AfTheme.colors
+    val s = AfTheme.spacing
+    val decisions = remember {
+        mutableStateMapOf<String, Decision>().apply {
             result.permissions
                 .filter { it.riskLevel == RiskLevel.NORMAL }
-                .forEach { put(it.name, true) }
+                .forEach { put(it.name, Decision.Approve) }
         }
     }
 
-    val canProceed = remember(approved.toMap(), result) {
-        !result.hasBlocked && result.permissions
-            .filter { it.riskLevel == RiskLevel.DANGEROUS || it.riskLevel == RiskLevel.SPECIAL }
-            .all { approved[it.name] == true }
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Permission review") },
-                navigationIcon = {
-                    IconButton(onClick = onCancel) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
-        },
-        bottomBar = {
-            Surface(tonalElevation = 3.dp) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onCancel,
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Cancel") }
-                    Button(
-                        onClick = {
-                            onApproveAndContinue(
-                                approved.filterValues { it }.keys.toSet()
-                            )
-                        },
-                        enabled = canProceed,
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Approve & continue") }
-                }
-            }
+    val highRisk = remember(result) {
+        result.permissions.filter {
+            it.riskLevel == RiskLevel.DANGEROUS || it.riskLevel == RiskLevel.SPECIAL
         }
-    ) { padding ->
+    }
+    val canProceed = !result.hasBlocked && highRisk.all { decisions.containsKey(it.name) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            AfBackIcon(onClick = onCancel)
+            Text("Permission review", style = AfTheme.typography.headline, color = c.textPrimary)
+        }
+
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = s.gutter),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Review every permission in this generated app before build or install. " +
-                    "Dangerous and special permissions require your explicit approval.",
-                style = MaterialTheme.typography.bodyMedium
+                "Review every permission before build or install. High-risk items need an explicit approve or deny.",
+                style = AfTheme.typography.body,
+                color = c.textSecondary
             )
 
             if (result.hasBlocked) {
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    shape = MaterialTheme.shapes.medium
-                ) {
+                AfCard {
                     Text(
-                        text = "This app requests blocked permissions and cannot be built until they are removed.",
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(12.dp)
+                        "This app requests blocked permissions and cannot continue until they are removed.",
+                        style = AfTheme.typography.body,
+                        color = c.danger
                     )
                 }
             }
 
             if (result.permissions.isEmpty()) {
-                Text("No permissions declared in the manifest.")
+                AfGroup {
+                    AfListRow(title = "No permissions declared in the manifest.")
+                }
             }
 
             result.permissions.forEach { perm ->
-                PermissionRow(
+                PermissionCard(
                     permission = perm,
-                    checked = approved[perm.name] == true,
-                    onCheckedChange = { checked ->
-                        if (perm.riskLevel != RiskLevel.NORMAL &&
-                            perm.riskLevel != RiskLevel.BLOCKED
-                        ) {
-                            approved[perm.name] = checked
-                        }
-                    }
+                    decision = decisions[perm.name],
+                    onDecide = { decisions[perm.name] = it }
                 )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = s.gutter, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            AfButton(
+                onClick = onCancel,
+                variant = AfButtonVariant.Secondary,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Cancel", color = c.textPrimary)
+            }
+            AfButton(
+                onClick = {
+                    onApproveAndContinue(
+                        decisions.filterValues { it == Decision.Approve }.keys.toSet()
+                    )
+                },
+                enabled = canProceed,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Continue", color = if (canProceed) c.onAccent else c.textTertiary)
             }
         }
     }
 }
 
 @Composable
-private fun PermissionRow(
+private fun PermissionCard(
     permission: GeneratedAppPermissionReviewer.ManifestPermission,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    decision: Decision?,
+    onDecide: (Decision) -> Unit
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = riskLabel(permission.riskLevel),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = riskColor(permission.riskLevel),
-                    fontWeight = FontWeight.Bold,
+    val c = AfTheme.colors
+    val needsDecision = permission.riskLevel == RiskLevel.DANGEROUS ||
+        permission.riskLevel == RiskLevel.SPECIAL
+
+    AfCard {
+        AfBadge(
+            text = riskLabel(permission.riskLevel),
+            tone = when (permission.riskLevel) {
+                RiskLevel.NORMAL -> AfBadgeTone.Info
+                RiskLevel.DANGEROUS -> AfBadgeTone.Warning
+                RiskLevel.SPECIAL -> AfBadgeTone.Danger
+                RiskLevel.BLOCKED -> AfBadgeTone.Danger
+            }
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(permission.shortName, style = AfTheme.typography.headline, color = c.textPrimary)
+        Spacer(Modifier.height(4.dp))
+        Text(permission.description, style = AfTheme.typography.caption, color = c.textSecondary)
+        when (permission.riskLevel) {
+            RiskLevel.SPECIAL -> {
+                Spacer(Modifier.height(6.dp))
+                Text("High risk — confirm this is necessary.", style = AfTheme.typography.caption, color = c.danger)
+            }
+            RiskLevel.BLOCKED -> {
+                Spacer(Modifier.height(6.dp))
+                Text("Blocked — remove from the manifest to continue.", style = AfTheme.typography.caption, color = c.danger)
+            }
+            else -> Unit
+        }
+        if (needsDecision) {
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AfButton(
+                    onClick = { onDecide(Decision.Approve) },
+                    variant = if (decision == Decision.Approve) AfButtonVariant.Primary else AfButtonVariant.Secondary,
                     modifier = Modifier.weight(1f)
-                )
-                if (permission.riskLevel == RiskLevel.DANGEROUS ||
-                    permission.riskLevel == RiskLevel.SPECIAL
                 ) {
-                    Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+                    Text(
+                        "Approve",
+                        color = if (decision == Decision.Approve) c.onAccent else c.textPrimary
+                    )
+                }
+                AfButton(
+                    onClick = { onDecide(Decision.Deny) },
+                    variant = if (decision == Decision.Deny) AfButtonVariant.Danger else AfButtonVariant.Secondary,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        "Deny",
+                        color = if (decision == Decision.Deny) c.danger else c.textPrimary
+                    )
                 }
             }
-            Text(permission.shortName, style = MaterialTheme.typography.titleMedium)
-            Text(permission.description, style = MaterialTheme.typography.bodySmall)
-            if (permission.riskLevel == RiskLevel.SPECIAL) {
-                Text(
-                    text = "High risk — confirm this is necessary for your app.",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            if (permission.riskLevel == RiskLevel.BLOCKED) {
-                Text(
-                    text = "Blocked — remove this from the manifest to continue.",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            if (permission.riskLevel == RiskLevel.DANGEROUS ||
-                permission.riskLevel == RiskLevel.SPECIAL
-            ) {
-                Text(
-                    text = "I understand this permission and approve it for this build",
-                    style = MaterialTheme.typography.labelSmall
-                )
-            }
         }
     }
-}
-
-@Composable
-private fun riskColor(level: RiskLevel) = when (level) {
-    RiskLevel.NORMAL -> MaterialTheme.colorScheme.primary
-    RiskLevel.DANGEROUS -> MaterialTheme.colorScheme.tertiary
-    RiskLevel.SPECIAL -> MaterialTheme.colorScheme.error
-    RiskLevel.BLOCKED -> MaterialTheme.colorScheme.error
 }
 
 private fun riskLabel(level: RiskLevel): String = when (level) {
-    RiskLevel.NORMAL -> "NORMAL"
-    RiskLevel.DANGEROUS -> "DANGEROUS — approval required"
-    RiskLevel.SPECIAL -> "SPECIAL — high risk"
-    RiskLevel.BLOCKED -> "BLOCKED"
+    RiskLevel.NORMAL -> "Normal"
+    RiskLevel.DANGEROUS -> "Dangerous"
+    RiskLevel.SPECIAL -> "Special · high risk"
+    RiskLevel.BLOCKED -> "Blocked"
 }

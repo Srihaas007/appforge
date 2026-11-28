@@ -2,24 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Connect to the AI provider the user chooses (no AppForge server). -->
     <uses-permission android:name="android.permission.INTERNET" />
-
-    <!-- Install APKs the user builds; system still shows an install confirmation. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-
-    <!-- Query installed packages to detect update vs fresh install. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
-
-    <!-- Build progress / completion notifications (Android 13+). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-    <!-- Keep on-device builds alive briefly when the user switches away. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-
-    <!-- Optional local profile app-lock. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
@@ -31,25 +20,51 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.AppForge"
         tools:targetApi="34">
-        
+
+        <!-- singleTop: OAuth deep links reuse this activity via onNewIntent -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.AppForge">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- OpenRouter OAuth callback -->
+            <!-- Return-from-Custom-Tab deep links after loopback HTML redirect -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="appforge" android:host="openrouter" android:pathPrefix="/callback" />
+                <data
+                    android:scheme="appforge"
+                    android:host="chatgpt"
+                    android:pathPrefix="/callback" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="appforge"
+                    android:host="openrouter"
+                    android:pathPrefix="/callback" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="appforge"
+                    android:host="debug" />
             </intent-filter>
         </activity>
 
-        <!-- Provider for sharing APK files with installer -->
+        <service
+            android:name=".auth.AuthExchangeService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
