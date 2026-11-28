@@ -68,8 +68,15 @@ data class PipelineState(
     val failedAt: PipelinePhase? = null,
     val projectId: String? = null,
     val packageName: String? = null,
-    val apkReady: Boolean = false
+    val apkReady: Boolean = false,
+    /** "create" (new app), "change" (Change this app) or "revert". */
+    val kind: String = "create",
+    /** For kind == "change": the original app request (prompt holds the change request). */
+    val originalPrompt: String? = null,
+    /** versionCode the generated app gets when this run builds successfully. */
+    val targetVersionCode: Int = 1
 ) {
+    val isUpdate: Boolean get() = kind != "create"
     val canFixWithAi: Boolean
         get() = phase == PipelinePhase.FAILED &&
             (failure == FailureKind.BUILD || failure == FailureKind.VALIDATION) &&
@@ -110,6 +117,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ----------------------------------------------------------------------------------------
 
     fun startGeneration(prompt: String, model: CodeGenModel?) = runner.start(prompt, model)
+
+    /** "Change this app": runs in the background runner; installs as an update. */
+    fun startChange(projectId: String, request: String, model: CodeGenModel?) = runner.startChange(projectId, request, model)
+
+    fun revertTo(projectId: String, versionCode: Int) = runner.revert(projectId, versionCode)
     fun fixWithAi() = runner.fixWithAi()
     fun retryGeneration() = runner.retry()
     /** Opens the system installer again (the user confirms; nothing installs silently). */
@@ -136,7 +148,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             isInstalled = isAppInstalled(project.packageName),
                             lastBuildError = project.lastBuildResult?.takeIf { !it.success }?.let {
                                 "Build failed with ${it.errorCount} errors"
-                            }
+                            },
+                            versionCode = project.versionCode,
+                            installedVersionCode = installedVersionCode(project.packageName),
+                            originalPrompt = project.description,
+                            versions = runner.history(project.id).list().reversed().map { v ->
+                                com.appforge.app.ui.VersionUi(v.versionCode, v.timestamp, v.kind, v.prompt,
+                                    runner.history(project.id).hasSnapshot(v.versionCode))
+                            },
+                            icon = runner.history(project.id).icon()
                         )
                     }
                     _uiState.value = UiState.ProjectList(uiModels)
@@ -259,6 +279,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     
+    private fun installedVersionCode(packageName: String): Long? = try {
+        getApplication<Application>().packageManager.getPackageInfo(packageName, 0).longVersionCode
+    } catch (e: PackageManager.NameNotFoundException) {
+        null
+    }
+
     private fun isAppInstalled(packageName: String): Boolean {
         return try {
             getApplication<Application>().packageManager.getPackageInfo(packageName, 0)

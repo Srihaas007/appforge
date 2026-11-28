@@ -33,7 +33,11 @@ class SimpleApkPackager(private val context: Context) {
         dexFiles: List<File>,
         resourcesDir: File?,
         outputApk: File,
-        packageName: String
+        packageName: String,
+        versionCode: Int = 1,
+        versionName: String = "1.0",
+        /** Rendered launcher icon PNGs keyed by APK path (see [ArscEncoder.launcherIconTable]); null = no icon. */
+        iconPngs: Map<String, ByteArray>? = null
     ): PackageResult = withContext(Dispatchers.IO) {
         
         try {
@@ -41,11 +45,26 @@ class SimpleApkPackager(private val context: Context) {
             
             outputApk.parentFile?.mkdirs()
             
+            val table = iconPngs?.let { ArscEncoder.launcherIconTable() }
             ZipOutputStream(FileOutputStream(outputApk)).use { zos ->
-                // Add AndroidManifest.xml (as text for now - proper binary encoding needed for production)
-                // Note: For Phase 1, we use a simplified approach
-                // Full implementation would use AAPT2 or binary XML encoder
-                addManifestEntry(zos, manifestFile, packageName)
+                // resources.arsc first: stored + 4-byte aligned (local header 30 + 14 name bytes = 44).
+                if (table != null) {
+                    addBytesEntry(zos, "resources.arsc", ArscEncoder.encode(table, packageName))
+                }
+                addManifestEntry(zos, manifestFile, packageName, versionCode, versionName,
+                    table?.idOf(ArscEncoder.ICON))
+                if (table != null) {
+                    addBytesEntry(zos, ArscEncoder.ADAPTIVE_XML, BinaryXmlEncoder.encodeAdaptiveIcon(
+                        backgroundResId = table.idOf(ArscEncoder.ICON_BG),
+                        foregroundResId = table.idOf(ArscEncoder.ICON_FG)
+                    ))
+                    val needed = table.configs.flatMap { it.files.values }.filter { it.endsWith(".png") }.distinct()
+                    for (path in needed) {
+                        val png = iconPngs[path] ?: throw IllegalStateException("Missing icon image $path")
+                        addBytesEntry(zos, path, png)
+                    }
+                    Log.d(TAG, "Added launcher icon: resources.arsc + ${needed.size} PNGs + adaptive icon")
+                }
                 
                 // Add DEX files
                 dexFiles.forEachIndexed { index, dexFile ->
@@ -79,24 +98,29 @@ class SimpleApkPackager(private val context: Context) {
         }
     }
     
-    private fun addManifestEntry(zos: ZipOutputStream, manifestFile: File, packageName: String) {
-        // For Phase 1, we create a minimal binary manifest
-        // Full implementation would use proper binary XML encoding
-        val manifestContent = manifestFile.readText()
-        val binaryManifest = createMinimalBinaryManifest(manifestContent, packageName)
-        
-        val entry = ZipEntry("AndroidManifest.xml")
+    private fun addManifestEntry(
+        zos: ZipOutputStream, manifestFile: File, packageName: String,
+        versionCode: Int, versionName: String, iconResId: Int?
+    ) {
+        val manifestContent = if (manifestFile.exists()) manifestFile.readText() else ""
+        addBytesEntry(zos, "AndroidManifest.xml",
+            createMinimalBinaryManifest(manifestContent, packageName, versionCode, versionName, iconResId))
+    }
+
+    private fun addBytesEntry(zos: ZipOutputStream, name: String, bytes: ByteArray) {
+        val entry = ZipEntry(name)
         entry.method = ZipEntry.STORED
-        entry.size = binaryManifest.size.toLong()
-        entry.compressedSize = binaryManifest.size.toLong()
-        entry.crc = CRC32().apply { update(binaryManifest) }.value
-        
+        entry.size = bytes.size.toLong()
+        entry.compressedSize = bytes.size.toLong()
+        entry.crc = CRC32().apply { update(bytes) }.value
         zos.putNextEntry(entry)
-        zos.write(binaryManifest)
+        zos.write(bytes)
         zos.closeEntry()
     }
     
-    private fun createMinimalBinaryManifest(xmlContent: String, packageName: String): ByteArray {
+    private fun createMinimalBinaryManifest(
+        xmlContent: String, packageName: String, versionCode: Int, versionName: String, iconResId: Int?
+    ): ByteArray {
         // Parse some info from the XML if available, otherwise use defaults
         // Use the project's android:label (the app name) when present; otherwise derive from the package.
         val appLabel = Regex("android:label=\"([^\"@]{1,40})\"").find(xmlContent)?.groupValues?.get(1)?.trim()
@@ -106,12 +130,15 @@ class SimpleApkPackager(private val context: Context) {
         
         return BinaryXmlEncoder.encodeManifest(
             packageName = packageName,
-            versionCode = 1,
-            versionName = "1.0",
+            versionCode = versionCode,
+            versionName = versionName,
             minSdk = 26,
             targetSdk = 34,
             activityName = activityName,
-            appLabel = appLabel
+            appLabel = appLabel,
+            iconResId = iconResId,
+            // No action bar: generated apps draw their own edge-to-edge header (see UiKit).
+            themeResId = BinaryXmlEncoder.THEME_MATERIAL_LIGHT_NO_ACTION_BAR
         )
     }
     

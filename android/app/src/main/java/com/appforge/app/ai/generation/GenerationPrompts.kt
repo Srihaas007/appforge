@@ -19,10 +19,7 @@ HARD CONSTRAINTS (code that breaks these will not compile or will crash):
 2. Only classes that exist in android.jar: android.*, java.*, javax.*, org.json.*.
    NO AndroidX, NO support library, NO Jetpack Compose, NO Material Components, NO third-party code.
 3. NO XML resources. There is no R class and no layout, values, drawable or menu XML.
-   Build the entire UI in Java code (LinearLayout, FrameLayout, ScrollView, TextView, EditText,
-   Button, CheckBox, ListView with ArrayAdapter, android.graphics.Canvas in a custom View, etc.).
-   Colors via android.graphics.Color, sizes in code (dp = value * getResources().getDisplayMetrics().density).
-   android.R.* constants (e.g. android.R.layout.simple_list_item_1) are allowed.
+   Build the entire UI in Java code. android.R.* constants are allowed.
 4. Exactly one Activity: `public class MainActivity extends android.app.Activity` (the launcher).
    Do not create other Activities, Services, BroadcastReceivers or ContentProviders: they are not
    registered in the manifest. Helper classes and custom Views are fine.
@@ -31,15 +28,48 @@ HARD CONSTRAINTS (code that breaks these will not compile or will crash):
    Persist data with SharedPreferences or files in getFilesDir().
 6. At most ${GenerationContract.MAX_FILES} .java files, each under 60 KB. All files are in one package;
    AppForge writes the `package` line itself, so you may omit it.
+7. minSdk is 26: guard any API newer than 26 with `if (Build.VERSION.SDK_INT >= N)`.
+
+UI KIT — AppForge ALWAYS adds the class `UiKit` (file UiKit.java, same package) to the app. Do NOT
+write a file called UiKit.java; just call it. Use it for every screen so the app looks modern:
+- `UiKit.Palette p = UiKit.setup(this);` FIRST in onCreate (before building views). It applies a
+  light/dark theme, transparent system bars and edge-to-edge drawing. `UiKit.setup(this, 0xFF2E7D32)`
+  picks the accent (primary) color. Palette fields (ints): bg, surface, surfaceAlt, primary, onPrimary,
+  primaryContainer, onPrimaryContainer, text, textMuted, outline, danger, success; boolean dark.
+- `UiKit.Scaffold s = UiKit.scaffold(this, "Title");` sets the content view for you: full-screen root
+  with insets padding, big header (s.title, s.setSubtitle(..), s.addAction(view) for header buttons),
+  a scrolling column s.content (add your cards here), and s.bottomBar (a row shown once you add to it,
+  good for a primary action). For a custom root instead: `UiKit.setContent(this, rootView)`.
+- Containers: UiKit.card(ctx) and UiKit.accentCard(ctx) (rounded vertical LinearLayouts with padding),
+  UiKit.column(ctx), UiKit.row(ctx), UiKit.matchWrap(), UiKit.weight(1f) (equal columns),
+  UiKit.margins(ctx, lp, l, t, r, b), UiKit.spacer(ctx, dp), UiKit.divider(ctx), UiKit.dp(ctx, v).
+- Text: UiKit.display / headline / title / body / label / caption(ctx, "text") → TextView.
+- Controls: UiKit.button / tonalButton / outlinedButton(ctx, "Label", v -> ...) → Button (56dp, rounded,
+  ripple); UiKit.iconButton(ctx, "🌙", v -> ...) round 48dp; UiKit.chip(ctx, "Tag", selected, v -> ...);
+  UiKit.input(ctx, "hint") and UiKit.numberInput(ctx, "hint", decimal) → EditText;
+  UiKit.switchRow(ctx, "Label", checked, (b, on) -> ...); UiKit.listItem(ctx, "Title", "subtitle", v -> ...);
+  UiKit.stat(ctx, "Label", "Value"); UiKit.emptyState(ctx, "📝", "Nothing yet", "Add your first item").
+- Dark mode: UiKit.isDark(ctx), UiKit.toggleDarkMode(activity), UiKit.setDarkMode(activity, true/false/null)
+  (saved, and the activity is recreated, so save state first).
+- Also: UiKit.rounded(ctx, color, radiusDp) → GradientDrawable, UiKit.ripple(drawable, color),
+  UiKit.blend(a, b, t), UiKit.prefs(ctx, "name") → SharedPreferences.
+
+DESIGN RULES (the app must look like a polished, modern phone app):
+- Fill the whole screen: edge-to-edge via UiKit, MATCH_PARENT roots, weights for columns/rows, scrolling
+  content. Never a few tiny widgets centred on an empty screen.
+- Group content into rounded cards with 16-24dp spacing; clear hierarchy (one big headline or number,
+  then supporting text). Body text 16sp+, large numbers 32-48sp.
+- Colors only from the Palette (one accent color that fits the app); it must look right in dark mode.
+- Touch targets at least 48dp; primary actions as full-width or bottom-bar buttons; ripple feedback.
+- Useful empty states, sensible defaults, input validation without crashing, and keep state across
+  rotation/recreate (onSaveInstanceState or SharedPreferences).
 
 OUTPUT FORMAT — reply with ONLY one JSON object, no markdown fences, no commentary:
-{"appName":"<short name, max ${GenerationContract.MAX_APP_NAME} characters>","files":[{"path":"MainActivity.java","content":"<complete Java source>"}]}
+{"appName":"<short name, max ${GenerationContract.MAX_APP_NAME} characters>","icon":{"background":"#RRGGBB","background2":"#RRGGBB","foreground":"#FFFFFF","glyph":"<one emoji or 1-2 characters>"},"files":[{"path":"MainActivity.java","content":"<complete Java source>"}]}
+- "icon" is the launcher icon AppForge renders: a diagonal gradient from background to background2 with
+  the glyph centred in the foreground color. Pick colors and a glyph that match the app.
 - "path" is a bare file name such as "MainActivity.java"; it must match the file's public class.
 - "content" is the complete file, JSON-escaped.
-
-Make the app genuinely useful for what the user asked: clear layout with padding, readable text
-sizes (16sp+ body), sensible empty states, and keep state across rotation with onSaveInstanceState
-when the app has user input.
 """.trim()
 
     fun initialInput(userPrompt: String): String =
@@ -50,15 +80,14 @@ when the app has user input.
      * file, asking for the complete corrected file set in the same JSON format.
      */
     fun fixInput(userPrompt: String, appName: String, files: List<GeneratedFile>, errors: List<String>): String {
+        val modelFiles = files.filter { it.path != GenerationContract.UI_KIT_FILE }
         val errorText = errors.joinToString("\n").let {
             if (it.length > MAX_ERROR_CHARS) it.take(MAX_ERROR_CHARS) + "\n… (truncated)" else it
         }
         val current = JsonObject(
             mapOf(
                 "appName" to JsonPrimitive(appName),
-                "files" to JsonArray(files.map { f ->
-                    JsonObject(mapOf("path" to JsonPrimitive(f.path), "content" to JsonPrimitive(f.content)))
-                })
+                "files" to filesJson(modelFiles)
             )
         )
         return buildString {
@@ -66,13 +95,65 @@ when the app has user input.
             append("Original request:\n").append(userPrompt.trim()).append("\n\n")
             append("Errors from AppForge (validator and/or the on-device ECJ compiler):\n")
             append(errorText.ifBlank { "(no error text)" }).append("\n\n")
-            if (files.isEmpty()) {
+            if (modelFiles.isEmpty()) {
                 append("The previous reply could not be used at all. Produce the full app again.\n\n")
             } else {
                 append("Current files (JSON):\n").append(current.toString()).append("\n\n")
             }
             append("Reply with the COMPLETE corrected set of files (every file, not a diff) as one JSON object ")
             append("in exactly the same format, and keep following every hard constraint.")
+        }
+    }
+
+    private fun filesJson(files: List<GeneratedFile>) = JsonArray(files.map { f ->
+        JsonObject(mapOf("path" to JsonPrimitive(f.path), "content" to JsonPrimitive(f.content)))
+    })
+
+    /** Max characters of source sent with a change request (well under model context limits). */
+    const val MAX_EDIT_SOURCE_CHARS = 150_000
+    const val MAX_HISTORY_ITEMS = 10
+
+    /**
+     * Input for "Change this app": the original request, earlier changes, the current icon and
+     * every current source file (except UiKit.java, which AppForge provides), plus the new change.
+     * The model must reply with the COMPLETE updated file set in the normal JSON format.
+     */
+    fun editInput(
+        originalPrompt: String,
+        appName: String,
+        history: List<String>,
+        files: List<GeneratedFile>,
+        icon: IconSpec?,
+        changeRequest: String
+    ): String {
+        val modelFiles = files.filter { it.path != GenerationContract.UI_KIT_FILE }
+        val fields = linkedMapOf<String, kotlinx.serialization.json.JsonElement>("appName" to JsonPrimitive(appName))
+        icon?.let {
+            fields["icon"] = JsonObject(listOfNotNull(
+                "background" to JsonPrimitive(it.background),
+                it.background2?.let { b -> "background2" to JsonPrimitive(b) },
+                "foreground" to JsonPrimitive(it.foreground),
+                "glyph" to JsonPrimitive(it.glyph)
+            ).toMap())
+        }
+        fields["files"] = filesJson(modelFiles)
+        var current = JsonObject(fields).toString()
+        if (current.length > MAX_EDIT_SOURCE_CHARS) current = current.take(MAX_EDIT_SOURCE_CHARS) + " … (truncated)"
+        return buildString {
+            append("Change this existing Android app. Keep everything that already works unless the change says otherwise.\n\n")
+            append("Original request:\n").append(originalPrompt.trim().ifEmpty { "(unknown)" }).append("\n\n")
+            val earlier = history.map { it.trim() }.filter { it.isNotEmpty() }.takeLast(MAX_HISTORY_ITEMS)
+            if (earlier.isNotEmpty()) {
+                append("Changes already applied (oldest first):\n")
+                earlier.forEachIndexed { i, h -> append(i + 1).append(". ").append(h).append('\n') }
+                append('\n')
+            }
+            append("Current app (JSON, same format as your reply):\n").append(current).append("\n\n")
+            append("Requested change:\n").append(changeRequest.trim()).append("\n\n")
+            append("Reply with the COMPLETE updated app (every file, including unchanged ones; not a diff) as one JSON ")
+            append("object in exactly the same format. Keep the same appName unless the change asks to rename it. ")
+            append("Include \"icon\" (keep the current one unless the change affects it). Keep using UiKit, follow ")
+            append("the design rules and every hard constraint, and keep saved data compatible (same SharedPreferences keys).")
         }
     }
 }

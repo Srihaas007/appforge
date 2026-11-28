@@ -8,6 +8,10 @@ import com.appforge.app.ai.generation.GenLog
 import com.appforge.app.ai.generation.GeneratedFile
 import com.appforge.app.ai.generation.GenerationContract
 import com.appforge.app.ai.generation.GenerationPrompts
+import com.appforge.app.ai.generation.IconSpec
+import com.appforge.app.ai.generation.UiKitTemplate
+import com.appforge.app.project.AppVersion
+import com.appforge.app.project.ProjectHistory
 import com.appforge.app.ai.generation.ModelReply
 import com.appforge.app.ai.generation.ParseResult
 import com.appforge.app.ai.generation.SafeSourceWriter
@@ -108,6 +112,111 @@ class GenerationRunner private constructor(private val app: Application) {
         launchModelStep(model, input)
     }
 
+    /**
+     * "Change this app": sends the change request + the app's current sources, original prompt,
+     * change history and icon to the model; the reply is validated and rebuilt with the SAME
+     * package name and signing key and a higher versionCode, so it installs as an update.
+     */
+    fun startChange(projectId: String, changeRequest: String, model: CodeGenModel?) {
+        job?.cancel()
+        lastFiles = emptyList()
+        runTimer = StepTimer()
+        val project = projectManager.getProject(projectId) ?: run {
+            GenLog.w("Change: project ${projectId.take(8)} not found")
+            return
+        }
+        val history = history(projectId)
+        val files = SafeSourceWriter.readJavaSources(javaRoot(projectId), project.packageName)
+            .filter { it.path != GenerationContract.UI_KIT_FILE }
+        if (history.latest() == null && files.isNotEmpty()) {
+            // An app generated before v0.1.7: adopt its current state as the first recorded version.
+            history.record(AppVersion(project.versionCode, project.modifiedAt, "original", project.description, project.name), files)
+            GenLog.i("Change: adopted existing sources as version ${project.versionCode} (no history yet)")
+        }
+        val target = history.nextVersionCode(project.versionCode)
+        val original = history.list().firstOrNull()?.prompt?.takeIf { it.isNotBlank() } ?: project.description
+        val icon = history.icon() ?: IconSpec.fallback(project.name)
+        GenLog.i("=== Change start: project=${projectId.take(8)} package=${project.packageName} " +
+            "v${project.versionCode} → v$target, request=${changeRequest.length} chars, files=${files.size}, " +
+            "history=${history.list().size}, provider=${model?.displayName ?: "none"}")
+        val base = PipelineState(
+            prompt = changeRequest, appName = project.name, modelName = model?.displayName ?: "—",
+            phase = PipelinePhase.GENERATING, progress = 0.05f, stage = "Asking ${model?.displayName ?: "the AI"} to change the app…",
+            attempt = 1, maxAttempts = MAX_ATTEMPTS, projectId = projectId, packageName = project.packageName,
+            kind = "change", originalPrompt = original, targetVersionCode = target,
+            log = listOf("Change · ${project.name} v${project.versionCode} → v$target · model: ${model?.displayName ?: "—"}")
+        )
+        if (model == null) {
+            _state.value = base.copy(phase = PipelinePhase.FAILED, stage = "No AI account connected",
+                errors = listOf("Connect ChatGPT or OpenRouter in AI accounts, then try again."),
+                failure = FailureKind.NO_ACCOUNT, failedAt = PipelinePhase.GENERATING)
+            return
+        }
+        if (files.isEmpty()) {
+            _state.value = base.copy(phase = PipelinePhase.FAILED, stage = "This app has no source files",
+                errors = listOf("Build the app first, then change it."), failure = FailureKind.VALIDATION,
+                failedAt = PipelinePhase.GENERATING, attempt = MAX_ATTEMPTS)
+            return
+        }
+        this.model = model
+        _state.value = base
+        val input = GenerationPrompts.editInput(original, project.name, history.changePrompts(), files, icon, changeRequest)
+        GenLog.i("Change: model input ${input.length} chars")
+        lastModelInput = input
+        launchModelStep(model, input)
+    }
+
+    /** Rebuilds a saved version's sources as a NEW version (higher versionCode), then installs it. */
+    fun revert(projectId: String, versionCode: Int) {
+        job?.cancel()
+        runTimer = StepTimer()
+        val project = projectManager.getProject(projectId) ?: return
+        val history = history(projectId)
+        val v = history.list().find { it.versionCode == versionCode } ?: return
+        val files = history.snapshot(versionCode)
+        if (files.isEmpty()) {
+            GenLog.w("Revert: no snapshot for v$versionCode")
+            return
+        }
+        val target = history.nextVersionCode(project.versionCode)
+        GenLog.i("=== Revert: ${project.packageName} to the code of v$versionCode as v$target (${files.size} files)")
+        _state.value = PipelineState(
+            prompt = "Revert to version $versionCode", appName = project.name, modelName = "—",
+            phase = PipelinePhase.BUILDING, progress = 0.35f, stage = "Restoring version $versionCode…",
+            attempt = MAX_ATTEMPTS, maxAttempts = MAX_ATTEMPTS, projectId = projectId, packageName = project.packageName,
+            kind = "revert", originalPrompt = history.list().firstOrNull()?.prompt, targetVersionCode = target,
+            log = listOf("Revert · v$versionCode → new v$target")
+        )
+        GenerationService.start(app)
+        job = scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    v.icon?.let { history.saveIcon(it) }
+                    writeSources(projectId, project.packageName, files)
+                    projectManager.updateProject(projectManager.getProject(projectId)!!.copy(
+                        versionCode = target, versionName = versionName(target)))
+                }
+                buildGenerated(projectId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                GenLog.w("Revert crashed", e)
+                fail(FailureKind.BUILD, PipelinePhase.BUILDING, "Could not restore that version", listOf(GenLog.describe(e)))
+            }
+        }
+    }
+
+    fun history(projectId: String): ProjectHistory = ProjectHistory(projectManager.getProjectDir(projectId))
+
+    private fun versionName(code: Int) = "1.${code - 1}"
+
+    /** Writes the model's files plus AppForge's UiKit.java into the project's package directory. */
+    private fun writeSources(projectId: String, packageName: String, files: List<GeneratedFile>) {
+        val kit = UiKitTemplate.file(app, packageName)
+        SafeSourceWriter.replaceJavaSources(javaRoot(projectId), packageName,
+            files.filter { it.path != GenerationContract.UI_KIT_FILE } + kit)
+    }
+
     fun fixWithAi() {
         val st = _state.value ?: return
         val m = model ?: return
@@ -116,7 +225,10 @@ class GenerationRunner private constructor(private val app: Application) {
         val files = if (st.projectId != null && st.packageName != null) {
             SafeSourceWriter.readJavaSources(javaRoot(st.projectId), st.packageName).ifEmpty { lastFiles }
         } else lastFiles
-        val input = GenerationPrompts.fixInput(st.prompt, st.appName, files, st.errors)
+        val request = if (st.kind == "change") {
+            "${st.originalPrompt?.trim().orEmpty()}\n\nRequested change (being applied now):\n${st.prompt.trim()}"
+        } else st.prompt
+        val input = GenerationPrompts.fixInput(request, st.appName, files, st.errors)
         GenLog.i("Fix with AI: attempt $attempt/${st.maxAttempts}, sending ${st.errors.size} error(s) + ${files.size} file(s), input=${input.length} chars")
         lastModelInput = input
         _state.value = st.copy(
@@ -287,10 +399,21 @@ class GenerationRunner private constructor(private val app: Application) {
         }
 
         val t = StepTimer()
+        val target = st.targetVersionCode
         val projectId = try {
             withContext(Dispatchers.IO) {
                 val id = st.projectId ?: projectManager.createProject(appName, packageName).id
-                SafeSourceWriter.replaceJavaSources(javaRoot(id), packageName, validation.files)
+                writeSources(id, packageName, validation.files)
+                // Icon: the model's spec when it sent one, else keep the current one, else derive one.
+                val hist = history(id)
+                val icon = IconSpec.fromModel(parsedApp.icon, appName)
+                if (icon != null) hist.saveIcon(icon) else if (hist.icon() == null) hist.saveIcon(IconSpec.fallback(appName))
+                val p = projectManager.getProject(id)!!
+                projectManager.updateProject(p.copy(
+                    versionCode = target, versionName = versionName(target),
+                    description = if (st.kind == "create") st.prompt else p.description
+                ))
+                GenLog.i("Project ${id.take(8)}: package=$packageName versionCode=$target icon=${hist.icon()?.let { "'${it.glyph}' ${it.background}→${it.background2 ?: "-"}" }}")
                 id
             }
         } catch (e: Exception) {
@@ -341,10 +464,11 @@ class GenerationRunner private constructor(private val app: Application) {
                         val errors = event.result.diagnostics.filter { d -> d.severity == DiagnosticSeverity.ERROR }
                         GenLog.i("Build: completed success=${event.result.success}, errors=${errors.size}, apk=${event.result.apkSizeBytes ?: 0} bytes, ${buildTimer.ms()} ms")
                         if (event.result.success) {
+                            recordVersion(projectId)
                             update {
                                 it.copy(
                                     phase = PipelinePhase.INSTALLING, progress = 1f, apkReady = true,
-                                    stage = "Confirm the install in Android's dialog",
+                                    stage = if (it.isUpdate) "Confirm the update (v${it.targetVersionCode}) in Android's dialog" else "Confirm the install in Android's dialog",
                                     log = it.log + "Build succeeded (${event.result.apkSizeBytes ?: 0} bytes). Opening the system installer…"
                                 )
                             }
@@ -366,6 +490,19 @@ class GenerationRunner private constructor(private val app: Application) {
         } catch (e: Exception) {
             GenLog.w("Build crashed", e)
             fail(FailureKind.BUILD, PipelinePhase.BUILDING, "The build crashed", listOf(e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    private fun recordVersion(projectId: String) {
+        val st = _state.value ?: return
+        try {
+            val p = projectManager.getProject(projectId) ?: return
+            val hist = history(projectId)
+            val files = SafeSourceWriter.readJavaSources(javaRoot(projectId), p.packageName)
+            hist.record(AppVersion(p.versionCode, System.currentTimeMillis(), st.kind, st.prompt, p.name, icon = hist.icon()), files)
+            GenLog.i("History: recorded v${p.versionCode} (${st.kind}) for ${p.packageName}; ${hist.list().size} version(s)")
+        } catch (e: Exception) {
+            GenLog.w("History: could not record the version", e)
         }
     }
 

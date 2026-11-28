@@ -49,3 +49,39 @@ The hook checks `FLAG_DEBUGGABLE`, and release builds contain no sample assets.
 - Lambdas/method references: `android.jar` lacks `java.lang.invoke.LambdaMetafactory`, so ECJ
   rejected lambdas. `assets/lambda-stubs.jar` (source in `android/app/stubs/lambda`) is added to the
   ECJ classpath only; D8 desugars lambdas, so the stub never reaches a generated app.
+
+## Changing an app, modern UI kit and launcher icons (v0.1.7)
+
+**Change this app.** Apps tab → an app → *Change this app*. `GenerationRunner.startChange` sends the
+change request together with the original prompt, the earlier change requests (newest 10), the
+current icon spec and every model-written source file (`GenerationPrompts.editInput`); the model
+returns the complete updated file set in the normal JSON format. It is validated, written, built and
+handed to the system installer like a new app, with the same background service, notifications,
+`AppForge-Gen` logging and *Fix with AI* (which then includes both the original request and the change).
+
+- Same package: the project's `packageName` is reused.
+- Same key: each project signs with `appforge_<projectId>` in the AndroidKeyStore, created on the first
+  build and reused afterwards (logged as `Signing key: reusing …`). Keys survive AppForge updates
+  (`adb install -r`) but are deleted if AppForge is uninstalled, after which old apps can't be updated in place.
+- versionCode: `ProjectHistory.nextVersionCode` = newest recorded version + 1, written into the
+  generated manifest (versionName `1.<n-1>`), so Android installs it as an update and keeps the app's data.
+- History: `projects/<id>/history/versions.json` + a source snapshot per version (`v<n>/`, newest 20 kept).
+  *Restore* on an older version rebuilds its code as a new, higher version. Apps made before v0.1.7 get
+  their current code recorded as version 1 on their first change.
+
+**UI kit.** AppForge adds `UiKit.java` (`assets/uikit/UiKit.java.txt`) to every generated app; the
+model is told its API and must not write its own. It provides edge-to-edge setup (transparent bars,
+`setDecorFitsSystemWindows(false)` on API 30+, `SYSTEM_UI_FLAG_LAYOUT_*` below, insets → padding,
+IME-aware), a light/dark palette (system setting or a saved toggle), a scaffold (big header, scrolling
+content, bottom bar), rounded cards, typography, 56dp ripple buttons, inputs, chips, switches, list
+rows, stats and empty states. The system prompt adds design rules (fill the screen, cards, palette
+only, ≥48dp targets). The generated manifest now uses `Theme.Material.Light.NoActionBar`.
+
+**Launcher icon.** The model returns `"icon": {background, background2, foreground, glyph}`
+(`IconSpec`, validated per field, falling back to the app's initial). `IconRenderer` draws it on the
+phone into adaptive-icon layers (108dp) and a legacy rounded icon (48dp) for mdpi…xxxhdpi.
+`ArscEncoder` writes a minimal `resources.arsc` (package 0x7f, type `mipmap`: `ic_launcher`,
+`ic_launcher_foreground`, `ic_launcher_background`; density configs plus `anydpi-v26` →
+`res/mipmap-anydpi-v26/ic_launcher.xml`, an `<adaptive-icon>` written by `BinaryXmlEncoder`), and the
+manifest's `android:icon` references `0x7f010000`. `aapt2 dump badging/resources` reads it cleanly.
+Updates keep the icon unless the model sends a new one.

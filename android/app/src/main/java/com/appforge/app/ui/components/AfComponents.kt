@@ -238,13 +238,16 @@ fun AfListRow(
                 Text(subtitle, style = AfTheme.typography.caption, color = c.textSecondary)
             }
         }
-        trailing ?: if (onClick != null) {
+        // (Before v0.1.7 `trailing` was evaluated but never invoked, so it never rendered.)
+        if (trailing != null) {
+            trailing()
+        } else if (onClick != null) {
             Icon(
                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
                 tint = c.textTertiary
             )
-        } else null
+        }
     }
 }
 

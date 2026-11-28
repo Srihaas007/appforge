@@ -100,6 +100,16 @@ fun GenerationScreen(
                     "Attempt ${state.attempt.coerceAtLeast(1)} of ${state.maxAttempts} · ${state.modelName}",
                     style = AfTheme.typography.caption, color = c.textTertiary
                 )
+                if (state.isUpdate) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        (if (state.kind == "revert") "Restore" else "Update") +
+                            " · builds v${state.targetVersionCode} of ${state.packageName ?: state.appName} (same signing key)" +
+                            (if (state.kind == "change") "\nChange: ${state.prompt.take(160)}" else ""),
+                        style = AfTheme.typography.caption, color = c.textSecondary,
+                        modifier = Modifier.testTag("pipeline_update_info")
+                    )
+                }
             }
 
             Spacer(Modifier.height(12.dp))

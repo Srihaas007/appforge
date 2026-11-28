@@ -127,12 +127,26 @@ class OnDeviceBuildEngine(private val context: Context) : BuildEngine {
             val manifestFile = File(projectDir, "src/main/AndroidManifest.xml")
             val unsignedApk = File(buildDir, "unsigned.apk")
             
+            // Launcher icon: the project's icon spec (from the model) or one derived from the name.
+            val iconSpec = com.appforge.app.project.ProjectHistory(projectDir).icon()
+                ?: com.appforge.app.ai.generation.IconSpec.fallback(project.name)
+            val iconPngs = try {
+                IconRenderer.renderAll(iconSpec)
+            } catch (e: Exception) {
+                Log.w(TAG, "Icon rendering failed; packaging without an icon", e)
+                null
+            }
+            com.appforge.app.ai.generation.GenLog.i("Packaging ${project.packageName} versionCode=${project.versionCode} versionName=${project.versionName} icon='${iconSpec.glyph}' ${iconSpec.background}")
+
             val packResult = apkPackager.packageApk(
                 manifestFile = manifestFile,
                 dexFiles = dexResult.dexFiles,
                 resourcesDir = File(projectDir, "src/main/res"),
                 outputApk = unsignedApk,
-                packageName = project.packageName
+                packageName = project.packageName,
+                versionCode = project.versionCode,
+                versionName = project.versionName,
+                iconPngs = iconPngs
             )
             
             stages.add(BuildStageResult(
@@ -255,13 +269,22 @@ class OnDeviceBuildEngine(private val context: Context) : BuildEngine {
         return bootclasspath?.split(File.pathSeparator)?.map { File(it) } ?: emptyList()
     }
     
+    /**
+     * One signing key per project, kept in the AndroidKeyStore under `appforge_<projectId>`.
+     * It is created on the first build and reused for every later build of the same project, so
+     * rebuilt/changed versions install as updates over the installed app. (Keys survive AppForge
+     * updates; uninstalling AppForge deletes them.)
+     */
     private suspend fun getOrCreateSigningKey(projectId: String): String = withContext(Dispatchers.IO) {
         val alias = "appforge_$projectId"
         val keyStore = KeyStore.getInstance("AndroidKeyStore")
         keyStore.load(null)
         
         if (!keyStore.containsAlias(alias)) {
+            com.appforge.app.ai.generation.GenLog.i("Signing key: creating $alias (first build of this project)")
             apkSigner.createSigningKey(alias)
+        } else {
+            com.appforge.app.ai.generation.GenLog.i("Signing key: reusing $alias")
         }
         
         alias

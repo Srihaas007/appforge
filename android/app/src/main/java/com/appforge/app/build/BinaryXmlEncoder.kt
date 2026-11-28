@@ -31,7 +31,7 @@ object BinaryXmlEncoder {
     private val ATTR_RESOURCE_IDS = mapOf(
         "versionCode" to 0x0101021b,
         "versionName" to 0x0101021c,
-        "minSdkVersion" to 0x0101000f,
+        "minSdkVersion" to 0x0101020c, // android.R.attr.minSdkVersion (was wrongly 0x0101000f before v0.1.7)
         "targetSdkVersion" to 0x01010270,
         "name" to 0x01010003,
         "label" to 0x01010001,
@@ -53,7 +53,10 @@ object BinaryXmlEncoder {
         minSdk: Int,
         targetSdk: Int,
         appLabel: String,
-        activityName: String
+        activityName: String,
+        /** Resource id of the launcher icon in the APK's resources.arsc, or null for none. */
+        iconResId: Int? = null,
+        themeResId: Int = THEME_MATERIAL_LIGHT
     ): ByteArray {
         // Build string pool with specific ordering:
         // First: attribute names that map to resource IDs
@@ -69,11 +72,12 @@ object BinaryXmlEncoder {
             "label",            // 5
             "theme",            // 6
             "exported",         // 7
-            "package"           // 8 - package attribute (no android namespace, no resource ID)
+            "icon",             // 8
+            "package"           // 9 - package attribute (no android namespace, no resource ID)
         )
         
-        // Resource IDs only for first 8 attributes (android:* attributes)
-        val resourceIds = attrStrings.take(8).map { ATTR_RESOURCE_IDS[it] ?: 0 }
+        // Resource IDs only for the android:* attribute names (all but "package")
+        val resourceIds = attrStrings.dropLast(1).map { ATTR_RESOURCE_IDS[it] ?: 0 }
         
         val valueStrings = listOf(
             ANDROID_NS,                            // 9  - namespace URI
@@ -81,7 +85,7 @@ object BinaryXmlEncoder {
             packageName,                           // 11 - package value
             versionName,                           // 12 - versionName value
             appLabel,                              // 13 - label value
-            "@android:style/Theme.Material.Light", // 14 - theme value
+            "@android:style/Theme",                // 14 - theme value (raw; the typed value is used)
             activityName,                          // 15 - activity name value
             "android.intent.action.MAIN",          // 16 - action value
             "android.intent.category.LAUNCHER"     // 17 - category value
@@ -100,25 +104,26 @@ object BinaryXmlEncoder {
         
         val allStrings = attrStrings + valueStrings + elementStrings
         
-        // String indices
-        val packageAttrIdx = 8   // "package" attribute name
-        val nsUriIdx = 9
-        val nsPrefixIdx = 10
-        val packageValueIdx = 11
-        val versionNameValueIdx = 12
-        val labelValueIdx = 13
-        val themeValueIdx = 14
-        val activityNameValueIdx = 15
-        val mainActionValueIdx = 16
-        val launcherCategoryValueIdx = 17
+        // String indices (computed so the pools above can change safely)
+        val packageAttrIdx = attrStrings.indexOf("package")
+        val nsUriIdx = allStrings.indexOf(ANDROID_NS)
+        val nsPrefixIdx = nsUriIdx + 1
+        val packageValueIdx = nsUriIdx + 2
+        val versionNameValueIdx = nsUriIdx + 3
+        val labelValueIdx = nsUriIdx + 4
+        val themeValueIdx = nsUriIdx + 5
+        val activityNameValueIdx = nsUriIdx + 6
+        val mainActionValueIdx = nsUriIdx + 7
+        val launcherCategoryValueIdx = nsUriIdx + 8
         
-        val manifestIdx = 19
-        val usesSdkIdx = 20
-        val applicationIdx = 21
-        val activityIdx = 22
-        val intentFilterIdx = 23
-        val actionIdx = 24
-        val categoryIdx = 25
+        val e0 = attrStrings.size + valueStrings.size
+        val manifestIdx = e0 + 1
+        val usesSdkIdx = e0 + 2
+        val applicationIdx = e0 + 3
+        val activityIdx = e0 + 4
+        val intentFilterIdx = e0 + 5
+        val actionIdx = e0 + 6
+        val categoryIdx = e0 + 7
         
         // Attribute name indices
         val versionCodeIdx = 0
@@ -129,6 +134,7 @@ object BinaryXmlEncoder {
         val labelIdx = 5
         val themeIdx = 6
         val exportedIdx = 7
+        val iconIdx = 8
         
         val body = ByteArrayOutputStream()
         
@@ -156,10 +162,13 @@ object BinaryXmlEncoder {
         ))
         writeEndTag(body, -1, usesSdkIdx)
         
-        // <application label="..." theme="...">
-        writeStartTag(body, -1, applicationIdx, listOf(
+        // <application theme="..." label="..." icon="@mipmap/ic_launcher">
+        // Attributes are sorted by resource id (theme 0x01010000 < label 0x01010001 < icon 0x01010002),
+        // which is what the framework's attribute lookup expects.
+        writeStartTag(body, -1, applicationIdx, listOfNotNull(
+            Attr(nsUriIdx, themeIdx, -1, TYPE_REFERENCE, themeResId),
             Attr(nsUriIdx, labelIdx, labelValueIdx, TYPE_STRING, labelValueIdx),
-            Attr(nsUriIdx, themeIdx, themeValueIdx, TYPE_REFERENCE, 0x01030237) // Theme.Material.Light
+            iconResId?.let { Attr(nsUriIdx, iconIdx, -1, TYPE_REFERENCE, it) }
         ))
         
         // <activity name="..." exported="true">
@@ -204,6 +213,37 @@ object BinaryXmlEncoder {
         return result.toByteArray()
     }
     
+    /**
+     * `res/mipmap-anydpi-v26/ic_launcher.xml`:
+     * `<adaptive-icon><background android:drawable="@mipmap/.."/><foreground android:drawable="@mipmap/.."/></adaptive-icon>`
+     */
+    fun encodeAdaptiveIcon(backgroundResId: Int, foregroundResId: Int): ByteArray {
+        val strings = listOf("drawable", ANDROID_NS, "android", "adaptive-icon", "background", "foreground")
+        val body = ByteArrayOutputStream()
+        writeStringPool(body, strings)
+        writeResourceIds(body, listOf(0x01010199)) // android:drawable
+        writeStartNamespace(body, 2, 1)
+        writeStartTag(body, -1, 3, emptyList())
+        writeStartTag(body, -1, 4, listOf(Attr(1, 0, -1, TYPE_REFERENCE, backgroundResId)))
+        writeEndTag(body, -1, 4)
+        writeStartTag(body, -1, 5, listOf(Attr(1, 0, -1, TYPE_REFERENCE, foregroundResId)))
+        writeEndTag(body, -1, 5)
+        writeEndTag(body, -1, 3)
+        writeEndNamespace(body, 2, 1)
+        val bodyBytes = body.toByteArray()
+        val result = ByteArrayOutputStream()
+        result.writeShortLE(CHUNK_AXML_FILE)
+        result.writeShortLE(8)
+        result.writeIntLE(8 + bodyBytes.size)
+        result.write(bodyBytes)
+        return result.toByteArray()
+    }
+
+    /** android.R.style ids from android.jar (API 34). */
+    const val THEME_MATERIAL_LIGHT = 0x01030237
+    const val THEME_MATERIAL_LIGHT_NO_ACTION_BAR = 0x01030241
+    const val THEME_MATERIAL_NO_ACTION_BAR = 0x0103022e
+
     private fun writeStringPool(out: ByteArrayOutputStream, strings: List<String>) {
         val stringData = ByteArrayOutputStream()
         val offsets = mutableListOf<Int>()

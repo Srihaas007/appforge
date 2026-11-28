@@ -552,7 +552,22 @@ fun AppRoot(
                             )
                             navController.navigate(Routes.PERMISSION_REVIEW)
                         },
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        onChange = { request ->
+                            if (codeGenModel == null) navController.navigate(Routes.AI_ACCOUNTS)
+                            else {
+                                vm.startChange(project.id, request, codeGenModel)
+                                askForNotifications()
+                                navController.navigate(Routes.GENERATE) { launchSingleTop = true }
+                            }
+                        },
+                        onRevert = { v ->
+                            vm.revertTo(project.id, v)
+                            askForNotifications()
+                            navController.navigate(Routes.GENERATE) { launchSingleTop = true }
+                        },
+                        aiConnected = aiConnected,
+                        busy = pipeline?.let { !com.appforge.app.ui.viewmodel.GenerationRunner.isTerminal(it) } == true
                     )
                 }
             }

@@ -9,7 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 data class GeneratedFile(val path: String, val content: String)
 
 /** The model's reply after JSON parsing (not yet validated). */
-data class GeneratedApp(val appName: String, val files: List<GeneratedFile>)
+data class GeneratedApp(val appName: String, val files: List<GeneratedFile>, val icon: JsonObject? = null)
 
 sealed class ParseResult {
     data class Ok(val app: GeneratedApp) : ParseResult()
@@ -41,6 +41,8 @@ object GenerationContract {
     const val MAX_TOTAL_BYTES = 192 * 1024
     const val MAX_APP_NAME = 30
     const val PACKAGE_PREFIX = "com.appforge.generated"
+    /** Provided by AppForge in every generated app (assets/uikit/UiKit.java.txt); never taken from the model. */
+    const val UI_KIT_FILE = "UiKit.java"
 
     private val FILE_NAME = Regex("^[A-Z][A-Za-z0-9_]{0,63}\\.java$")
     private val PACKAGE_DECL = Regex("^\\s*package\\s+[A-Za-z_][A-Za-z0-9_.]*\\s*;[ \\t]*\\r?\\n?", RegexOption.MULTILINE)
@@ -107,7 +109,7 @@ object GenerationContract {
             }
         }
         if (errors.isNotEmpty()) return ParseResult.Invalid(errors)
-        return ParseResult.Ok(GeneratedApp(appName, files))
+        return ParseResult.Ok(GeneratedApp(appName, files, obj["icon"] as? JsonObject))
     }
 
     /**
@@ -144,6 +146,10 @@ object GenerationContract {
                 continue
             }
             val name = safeFileName(file.path)
+            if (name == UI_KIT_FILE) {
+                warnings.add("Ignored the model's $UI_KIT_FILE: AppForge provides its own UI kit.")
+                continue
+            }
             if (name == null) {
                 errors.add("Rejected path \"${file.path.take(80)}\": only flat .java files like MainActivity.java are allowed.")
                 continue
