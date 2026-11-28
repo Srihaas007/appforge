@@ -53,8 +53,13 @@ class GenerationRunner private constructor(private val app: Application) {
     companion object {
         /** Total model calls per app: the first generation plus up to two "Fix with AI" attempts. */
         const val MAX_ATTEMPTS = 3
-        /** Hard cap on one model call (all HTTP requests included). */
-        const val MODEL_TIMEOUT_MS = 6 * 60_000L
+        /**
+         * Hard cap on one model call (all HTTP requests included). The stream itself fails after
+         * 120 s of silence, so this only stops a reply that keeps streaming for very long: a
+         * ~30k-char chess game already takes ~165 s at ~170 chars/s, and a full rewrite of a
+         * bigger app could pass the old 6-minute cap.
+         */
+        const val MODEL_TIMEOUT_MS = 10 * 60_000L
 
         @Volatile private var instance: GenerationRunner? = null
 
@@ -79,6 +84,16 @@ class GenerationRunner private constructor(private val app: Application) {
     private var model: CodeGenModel? = null
     private var lastModelInput: String? = null
     private var lastFiles: List<GeneratedFile> = emptyList()
+    /**
+     * Files the next reply is applied to (a change or a fix may send only what it changes).
+     * null for a brand-new app, whose reply must contain every file.
+     */
+    private var mergeBase: List<GeneratedFile>? = null
+    /** Project metadata before a change/revert wrote anything, to roll back to on failure. */
+    private var rollback: Rollback? = null
+
+    private data class Rollback(val projectId: String, val versionCode: Int, val versionName: String,
+                                val files: List<GeneratedFile>, val icon: IconSpec?)
     private var runTimer = StepTimer()
 
     // ---------------------------------------------------------------------------------- API
@@ -86,6 +101,8 @@ class GenerationRunner private constructor(private val app: Application) {
     fun start(prompt: String, model: CodeGenModel?) {
         job?.cancel()
         lastFiles = emptyList()
+        mergeBase = null
+        rollback = null
         runTimer = StepTimer()
         val name = GenerationContract.sanitizeAppName("", prompt)
         GenLog.i("=== Generation start: prompt=${prompt.length} chars, provider=${model?.displayName ?: "none"}, name='$name'")
@@ -125,10 +142,24 @@ class GenerationRunner private constructor(private val app: Application) {
             GenLog.w("Change: project ${projectId.take(8)} not found")
             return
         }
+        mergeBase = null
+        rollback = null
         val history = history(projectId)
-        val files = SafeSourceWriter.readJavaSources(javaRoot(projectId), project.packageName)
+        val onDisk = SafeSourceWriter.readJavaSources(javaRoot(projectId), project.packageName)
             .filter { it.path != GenerationContract.UI_KIT_FILE }
-        if (history.latest() == null && files.isNotEmpty()) {
+        // Start from the last version that BUILT, not from whatever is on disk: before v0.1.8 a
+        // failed change left its broken sources here, so the next change started from broken code.
+        val latest = history.latest()
+        val good = latest?.let { history.snapshot(it.versionCode) }.orEmpty()
+        val files = if (good.isNotEmpty()) good else onDisk
+        if (good.isNotEmpty() && !sameFiles(good, onDisk)) {
+            GenLog.w("Change: sources on disk differ from the last built version v${latest?.versionCode} " +
+                "(an earlier change failed?) → restoring v${latest?.versionCode} first")
+            try { writeSources(projectId, project.packageName, good) } catch (e: Exception) {
+                GenLog.w("Change: could not restore the last built sources", e)
+            }
+        }
+        if (latest == null && files.isNotEmpty()) {
             // An app generated before v0.1.7: adopt its current state as the first recorded version.
             history.record(AppVersion(project.versionCode, project.modifiedAt, "original", project.description, project.name), files)
             GenLog.i("Change: adopted existing sources as version ${project.versionCode} (no history yet)")
@@ -159,9 +190,12 @@ class GenerationRunner private constructor(private val app: Application) {
             return
         }
         this.model = model
+        mergeBase = files
+        rollback = Rollback(projectId, project.versionCode, project.versionName, files, history.icon())
         _state.value = base
         val input = GenerationPrompts.editInput(original, project.name, history.changePrompts(), files, icon, changeRequest)
-        GenLog.i("Change: model input ${input.length} chars")
+        GenLog.i("Change: model input ${input.length} chars (${files.size} file(s), " +
+            "${files.sumOf { it.content.length }} chars of source; the reply may send only changed files)")
         lastModelInput = input
         launchModelStep(model, input)
     }
@@ -179,6 +213,10 @@ class GenerationRunner private constructor(private val app: Application) {
             return
         }
         val target = history.nextVersionCode(project.versionCode)
+        mergeBase = null
+        val current = history.latest()?.let { history.snapshot(it.versionCode) }.orEmpty()
+        rollback = if (current.isNotEmpty())
+            Rollback(projectId, project.versionCode, project.versionName, current, history.icon()) else null
         GenLog.i("=== Revert: ${project.packageName} to the code of v$versionCode as v$target (${files.size} files)")
         _state.value = PipelineState(
             prompt = "Revert to version $versionCode", appName = project.name, modelName = "—",
@@ -210,6 +248,31 @@ class GenerationRunner private constructor(private val app: Application) {
 
     private fun versionName(code: Int) = "1.${code - 1}"
 
+    private fun sameFiles(a: List<GeneratedFile>, b: List<GeneratedFile>): Boolean =
+        a.sortedBy { it.path }.map { it.path to it.content.trim() } == b.sortedBy { it.path }.map { it.path to it.content.trim() }
+
+    /**
+     * A change or revert that failed after writing its sources rolls the project back to the
+     * last version that built (sources, versionCode, icon), so the app, "Rebuild" and the next
+     * change all start from working code. The failed files stay in memory for "Fix with AI".
+     */
+    private fun rollBackIfNeeded() {
+        val rb = rollback ?: return
+        try {
+            val p = projectManager.getProject(rb.projectId) ?: return
+            val onDisk = SafeSourceWriter.readJavaSources(javaRoot(rb.projectId), p.packageName)
+                .filter { it.path != GenerationContract.UI_KIT_FILE }
+            if (p.versionCode == rb.versionCode && sameFiles(onDisk, rb.files)) return
+            writeSources(rb.projectId, p.packageName, rb.files)
+            rb.icon?.let { history(rb.projectId).saveIcon(it) }
+            projectManager.updateProject(p.copy(versionCode = rb.versionCode, versionName = rb.versionName))
+            GenLog.i("Rollback: restored ${rb.files.size} file(s) of v${rb.versionCode} for ${p.packageName} " +
+                "(the failed change is kept for Fix with AI)")
+        } catch (e: Exception) {
+            GenLog.w("Rollback failed", e)
+        }
+    }
+
     /** Writes the model's files plus AppForge's UiKit.java into the project's package directory. */
     private fun writeSources(projectId: String, packageName: String, files: List<GeneratedFile>) {
         val kit = UiKitTemplate.file(app, packageName)
@@ -222,9 +285,13 @@ class GenerationRunner private constructor(private val app: Application) {
         val m = model ?: return
         if (!st.canFixWithAi) return
         val attempt = st.attempt + 1
-        val files = if (st.projectId != null && st.packageName != null) {
-            SafeSourceWriter.readJavaSources(javaRoot(st.projectId), st.packageName).ifEmpty { lastFiles }
-        } else lastFiles
+        // The files the errors refer to: the failed (merged) reply when there is one, else what
+        // the request started from. For a change the disk was rolled back, so don't read it.
+        val files = lastFiles.ifEmpty {
+            mergeBase ?: if (st.projectId != null && st.packageName != null)
+                SafeSourceWriter.readJavaSources(javaRoot(st.projectId), st.packageName) else emptyList()
+        }.filter { it.path != GenerationContract.UI_KIT_FILE }
+        mergeBase = files.ifEmpty { null }
         val request = if (st.kind == "change") {
             "${st.originalPrompt?.trim().orEmpty()}\n\nRequested change (being applied now):\n${st.prompt.trim()}"
         } else st.prompt
@@ -302,6 +369,7 @@ class GenerationRunner private constructor(private val app: Application) {
 
     private fun fail(kind: FailureKind, at: PipelinePhase, stage: String, errors: List<String>) {
         GenLog.w("FAILED at ${at.label} ($kind): $stage — ${errors.firstOrNull()?.take(300) ?: ""} [${runTimer.ms()} ms since start]")
+        rollBackIfNeeded()
         update {
             it.copy(
                 phase = PipelinePhase.FAILED, failure = kind, failedAt = at, stage = stage,
@@ -350,7 +418,8 @@ class GenerationRunner private constructor(private val app: Application) {
         when (reply) {
             null -> fail(
                 FailureKind.NETWORK, PipelinePhase.GENERATING, "The AI took too long",
-                listOf("No complete reply from ${m.displayName} within ${MODEL_TIMEOUT_MS / 60_000} minutes. Try again.")
+                listOf("No complete reply from ${m.displayName} within ${MODEL_TIMEOUT_MS / 60_000} minutes " +
+                    "(${chars.get()} characters received). Try again, or ask for a smaller change.")
             )
             is ModelReply.AuthRequired -> fail(FailureKind.AUTH, PipelinePhase.GENERATING, "Sign-in needed", listOf(reply.message))
             is ModelReply.NetworkError -> fail(FailureKind.NETWORK, PipelinePhase.GENERATING, "Network problem", listOf(reply.message))
@@ -371,10 +440,34 @@ class GenerationRunner private constructor(private val app: Application) {
             fail(FailureKind.VALIDATION, PipelinePhase.VALIDATING, "The AI reply was not in the expected format", parsed.errors)
             return
         }
-        val parsedApp = (parsed as ParseResult.Ok).app
-        GenLog.i("JSON parsed: appName='${parsedApp.appName.take(40)}', ${parsedApp.files.size} file(s): " +
-            parsedApp.files.joinToString { "${it.path.take(60)}(${it.content.length})" })
+        val reply = (parsed as ParseResult.Ok).app
+        GenLog.i("JSON parsed: appName='${reply.appName.take(40)}', ${reply.files.size} complete file(s)" +
+            (if (reply.files.isEmpty()) "" else ": " + reply.files.joinToString { "${it.path.take(60)}(${it.content.length})" }) +
+            (if (reply.edits.isEmpty()) "" else "; edits: " + reply.edits.joinToString { "${it.path.take(60)}×${it.edits.size}" }) +
+            (if (reply.deletes.isEmpty()) "" else "; deletes: " + reply.deletes.joinToString { it.take(60) }))
         val st = _state.value ?: return
+
+        // A change or a fix may send only the files it changes: merge them with the rest.
+        val base = mergeBase
+        val parsedApp = if (base == null) {
+            if (reply.isPartial) {
+                fail(FailureKind.VALIDATION, PipelinePhase.VALIDATING, "The AI reply was not in the expected format",
+                    listOf("This is a new app, so every file must be sent complete as \"content\" (no \"edits\" or \"delete\")."))
+                return
+            }
+            reply
+        } else {
+            val merged = GenerationContract.merge(base, reply)
+            GenLog.i("Merge: ${merged.summary()} → ${merged.files.size} file(s)")
+            merged.errors.take(5).forEach { GenLog.w("  merge error: ${it.take(200)}") }
+            update { it.copy(log = it.log + "Merged the reply: ${merged.summary()}") }
+            if (!merged.isOk) {
+                lastFiles = base
+                fail(FailureKind.VALIDATION, PipelinePhase.VALIDATING, "The AI's edits could not be applied", merged.errors)
+                return
+            }
+            reply.copy(files = merged.files, edits = emptyList(), deletes = emptyList())
+        }
 
         val appName = if (st.projectId == null) GenerationContract.sanitizeAppName(parsedApp.appName, st.prompt) else st.appName
         val packageName = st.packageName ?: withContext(Dispatchers.IO) {
@@ -464,6 +557,8 @@ class GenerationRunner private constructor(private val app: Application) {
                         val errors = event.result.diagnostics.filter { d -> d.severity == DiagnosticSeverity.ERROR }
                         GenLog.i("Build: completed success=${event.result.success}, errors=${errors.size}, apk=${event.result.apkSizeBytes ?: 0} bytes, ${buildTimer.ms()} ms")
                         if (event.result.success) {
+                            rollback = null
+                            mergeBase = null
                             recordVersion(projectId)
                             update {
                                 it.copy(
