@@ -1,133 +1,101 @@
 # AppForge
 
-**On-device Android app generation without cloud compilation.**
+**Build small Android apps on your phone by describing them in plain English.**
 
-AppForge is an Android app that enables users to create, compile, sign, and install Android apps entirely on-device. No remote servers, no mandatory accounts, no cloud compilation.
+AppForge is an open-source Android app (Kotlin / Jetpack Compose). You sign in with your own ChatGPT account (or OpenRouter as a fallback), describe an app, and AppForge asks the model for Java source, checks it, compiles it **on the phone** (ECJ -> D8 -> packaged and signed APK), and hands it to Android's installer, which always asks you to confirm. There is no AppForge server, no cloud compiler and no AppForge account.
 
-## Status
+**Current version: 0.1.10 (`versionCode` 11)** on branch `feat/v0.1.10`; `main` / tag `v0.1.9` is 0.1.9.
+For what works today, what has been tested and what hasn't, read **[docs/STATUS.md](docs/STATUS.md)**.
+
+## What it does
 
 | Feature | Status |
 |---------|--------|
-| Java Compilation (ECJ) | ✅ Tested |
-| DEX Conversion (D8) | ✅ Tested |
-| APK Packaging | ✅ Tested |
-| Binary Manifest (AXML) | ✅ Tested |
-| APK Signing (Keystore) | ✅ Tested |
-| In-App Installation | ✅ Tested |
-| ChatGPT / OpenRouter sign-in | ✅ Implemented (device OAuth still user-verified) |
-| Home AI connection gate | ✅ Implemented |
-| Host permission re-read on resume | ✅ Implemented |
-| Build / permission notifications | ✅ Implemented |
-| XML Resource Compilation (AAPT2) | 🚧 Partial |
-| Kotlin Support | ⬜ Future |
+| Sign in with ChatGPT (device OAuth, your own plan) | Works; tested live on the emulator |
+| OpenRouter (OAuth or API key) | Implemented; not tested live |
+| Prompt -> app -> install (user confirms) | Works; tested live |
+| Change this app (partial edits, version history, restore) | Works; tested live |
+| Big changes split into planned steps, resume / discard | Works; tested live (chess acceptance prompt) |
+| Model choice by complexity, screenshot references | Works |
+| Background generation with notifications and a step log | Works |
+| Generated-app permissions (allowlist) and extra activities | Works |
+| Your own app name and icon | Works |
+| Share an app's APK (share sheet, Save to Downloads) | New in 0.1.10; tested on the emulator |
+| Password-protected signing-key backup and restore | New in 0.1.10; tested on the emulator |
+| XML layouts / resources (AAPT2) | Not supported |
+| Kotlin in generated apps | Not supported |
 
-Current debug build: **versionCode 6 / versionName 0.1.5**  
-UI: Material 3 AppForge theme (`AfColors` / `AfTypography` / `AfSpacing` / `AfShapes`) with dark, light, and system modes — see `docs/design/design-system.md`.  
-OAuth: ChatGPT + OpenRouter use `127.0.0.1` loopback, then `appforge://…/callback-done` to return to the foreground before token exchange (Samsung MARs-safe).
+## Build locally
 
-## Download / build locally
+Needs JDK 17 (Android Studio's bundled JBR is fine) and the Android SDK with platform 34.
 
 ```bash
-# From repo root
-./scripts/setup-android-jar.sh   # once — android.jar for ECJ
-./gradlew :android:app:assembleDebug
+# once: copy android.jar (gitignored, ~26 MB) into assets
+./scripts/setup-android-jar.sh        # or copy $ANDROID_HOME/platforms/android-34/android.jar
+                                      #  to android/app/src/main/assets/android.jar
+./gradlew :android:app:assembleDebug :android:app:testDebugUnitTest
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-## Quick Start
+Use `adb install -r` (never uninstall) so your projects, sign-in and **signing keys** are kept. See [docs/STATUS.md](docs/STATUS.md#how-to-build) for Windows commands and on-device tests.
 
-1. **Install AppForge** on your Android device (API 26+)
-2. **Connect an AI account** (Settings → AI accounts: ChatGPT or OpenRouter)
-3. **Create a project** — tap +, enter a name
-4. **Build** — tap Build to compile on-device
-5. **Install** — tap Install to install the generated app
-6. **Launch** — open your newly created app!
+## Quick start
 
-## Requirements
+1. Install AppForge on an Android 8.0+ (API 26+) phone and allow it to install apps when Android asks.
+2. Connect an AI account (Settings -> AI accounts): ChatGPT, or OpenRouter.
+3. On Home, describe the app you want and tap Build. You can leave the app; a notification tells you when it's ready.
+4. Confirm Android's install prompt. Open your app.
+5. To change it, open it in the Apps tab and use **Change this app**. To give it to someone, use **Share this app**.
+6. Once you have apps you care about, export a **signing keys backup** (Settings -> Signing keys backup). Without it, uninstalling AppForge means those apps can never be updated again.
 
-- **Android 8.0+** (API 26)
-- **~100MB storage** for toolchain
-- **No internet** required for compilation
-
-## How It Works
-
-AppForge bundles a complete compilation toolchain that runs on Android:
+## How it works
 
 ```
-Java Source → ECJ → .class files → D8 → DEX → APK → Signed APK
+prompt -> ChatGPT / OpenRouter -> JSON with Java files -> validate -> ECJ -> D8 -> package -> sign -> Android installer
 ```
 
-1. **ECJ (Eclipse Compiler for Java)** - Compiles Java source to .class files
-2. **D8** - Converts .class files to Android DEX format
-3. **apksig** - Signs APKs using Android Keystore
-4. **PackageInstaller** - User-approved app installation
+- **ECJ** compiles Java 8 against a bundled `android.jar`; **D8** makes DEX; AppForge writes a binary manifest and a minimal `resources.arsc` for the icon; **apksig** signs (v1-v3).
+- Each generated app has its own package (`com.appforge.generated.*`) and its own signing key, so changes install as updates and keep the app's data.
+- Installs always go through Android's installer with your confirmation. No silent installs.
 
-All compilation happens on-device. Generated apps run independently of AppForge.
-
-## Physical Device Testing
-
-To validate on your ARM64 phone:
-
-```bash
-./scripts/device-validate.sh
-```
-
-This script:
-1. Verifies device requirements (API 26+)
-2. Installs AppForge
-3. Guides you through the test flow
-4. Collects and validates build logs
-
-## Project Structure
+## Project structure
 
 ```
-android/
-├── app/                    # Main AppForge application
-│   └── src/main/
-│       ├── assets/
-│       │   └── android.jar  # SDK classes for ECJ (26MB)
-│       └── java/com/appforge/app/
-│           ├── ui/          # Jetpack Compose UI
-│           └── build/       # Compilation engine
-│               ├── EcjJavaCompiler.kt     # Java → .class
-│               ├── D8DexCompiler.kt       # .class → DEX
-│               ├── BinaryXmlEncoder.kt    # Manifest AXML
-│               ├── SimpleApkPackager.kt   # APK creation
-│               └── KeystoreApkSigner.kt   # APK signing
-└── compiler/
-    └── java-stubs/        # javax.* stubs for ECJ
+android/app/src/main/java/com/appforge/app/
+  ai/          providers (ChatGPT, OpenRouter), generation contract, prompts, model choice
+  build/       ECJ, D8, packager, manifest / arsc encoders, icon renderer, APK signer
+  keys/        signing keys, encrypted key store, password-protected backup format
+  share/       APK sharing and Save to Downloads
+  generation/  foreground service for background runs
+  ui/          Compose screens
+android/compiler/java-stubs/   javax.* stubs ECJ needs on Android
+docs/                          status, generation contract, limitations, legal drafts
 ```
 
 ## Documentation
 
 | Document | Description |
 |----------|-------------|
-| [Feasibility Report](docs/research/feasibility-report.md) | Technical analysis of on-device compilation |
-| [Test Results](docs/testing/test-results.md) | End-to-end test evidence |
-| [Known Limitations](docs/known-limitations.md) | Current constraints and plans |
+| [Status](docs/STATUS.md) | What works, what was tested, known issues, version history |
+| [Generation](docs/generation.md) | The JSON contract between AppForge and the model |
+| [Known limitations](docs/known-limitations.md) | What generated apps can't do yet, and plans |
+| [Feasibility report](docs/research/feasibility-report.md) | Background on on-device compilation |
+| [Test results](docs/testing/test-results.md) | Older toolchain test evidence (27 Nov 2026) |
 
 ## Security
 
-- **Signing Keys**: Stored in Android Keystore (hardware-backed when available)
-- **Installation**: Via PackageInstaller with user approval, no silent installs
-- **API Keys / OAuth**: EncryptedSharedPreferences + Android Keystore; PKCE verifiers persist across process death
-- **Generated Code**: User reviews before compilation
-
-## Known Limitations
-
-| Limitation | Status | Notes |
-|------------|--------|-------|
-| Java only | Current | Kotlin planned for future |
-| No XML layouts | Current | Programmatic UI only; AAPT2 integration planned |
-| ARM64 untested | Pending | Emulator tested; run device-validate.sh |
+- **Installs**: always through Android's installer with user confirmation; AppForge never installs silently, on this phone or on a phone you share an app with.
+- **AI sign-in**: OAuth tokens and API keys in EncryptedSharedPreferences (Android Keystore). Tokens, keys and prompt bodies are never logged.
+- **Signing keys**: per-app keys. Since 0.1.10 they are stored encrypted with an Android Keystore key and can be exported to a backup file encrypted with your password (PBKDF2-HMAC-SHA256 + AES-256-GCM). The password is never stored or logged. Keys created before 0.1.10 stay in the Android Keystore and can't be exported.
+- **Generated code**: validated before compiling (allowed imports, paths, size limits, permission allowlist).
 
 ## Contributing
 
-1. Fork the repository
-2. Create a feature branch
-3. Run tests: `./gradlew test`
-4. Submit a pull request
+1. Fork the repository and create a branch.
+2. Run `./gradlew :android:app:testDebugUnitTest` (and the on-device tests if you touch the build pipeline).
+3. Update `docs/STATUS.md` with what changed and how you tested it.
+4. Open a pull request.
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache License 2.0 - see [LICENSE](LICENSE) and [NOTICE](NOTICE).

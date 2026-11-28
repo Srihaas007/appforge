@@ -2,6 +2,8 @@ package com.appforge.app.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.appforge.app.ai.provider.AuthState
@@ -72,7 +74,8 @@ class NewScreensUiTest {
         composeRule.onNodeWithText("Terms of Use").assertIsDisplayed()
         composeRule.onNodeWithText("Privacy Policy").assertIsDisplayed()
         composeRule.onNodeWithText("Acceptable Use").assertIsDisplayed()
-        composeRule.onNodeWithText("Draft", substring = true).assertIsDisplayed()
+        // The hub shows "Draft" in the banner and in each document row; check the first.
+        composeRule.onAllNodesWithText("Draft", substring = true).onFirst().assertIsDisplayed()
     }
 
     @Test
@@ -148,5 +151,18 @@ class NewScreensUiTest {
         composeRule.onNodeWithText("Permission review").assertIsDisplayed()
         composeRule.onNodeWithText("CAMERA").assertIsDisplayed()
         composeRule.onNodeWithText("INTERNET").assertIsDisplayed()
+    }
+
+    @Test
+    fun keyBackupScreenWarnsAndOffersExportAndImport() {
+        composeRule.setContent {
+            AppForgeTheme {
+                com.appforge.app.ui.settings.KeyBackupScreen(onBack = {})
+            }
+        }
+        composeRule.onNodeWithText("Why this matters").assertIsDisplayed()
+        composeRule.onNodeWithText("uninstalled", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Export backup…").assertExists()
+        composeRule.onNodeWithText("Choose backup file…").assertExists()
     }
 }
