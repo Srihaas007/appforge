@@ -1,9 +1,22 @@
 # AppForge status
 
-**As of 28 November 2026 (Europe/London): version 0.1.10 (`versionCode` 11) on `main` and tag `v0.1.10`, pushed to GitHub. Tested on the emulator and on Srihaas's own phone.**  
-Repo: [https://github.com/Srihaas007/appforge](https://github.com/Srihaas007/appforge)
+**As of 6 December 2026 (Europe/London): version 0.1.10 (`versionCode` 11) on `main` and tag `v0.1.10`. Licensed under the Business Source License 1.1 (local commit; not pushed). Phone and emulator testing of 0.1.10 was already recorded on 28 November 2026 (Europe/London).**  
+Repo: [https://github.com/Srihaas007/appforge](https://github.com/Srihaas007/appforge) (still private)
 
 This is a snapshot of what the app actually does today, written for Srihaas and anyone joining the project. It is grounded in the code at that commit and in the tests we ran. Where something is only partially true, or we have not checked it, that is called out.
+
+---
+
+## License
+
+AppForge was relicensed from Apache License 2.0 to the **Business Source License 1.1** on 6 December 2026 (Europe/London). Srihaas Gorantla is the sole author and copyright holder. The parameters are in [LICENSE](../LICENSE):
+
+- Free for personal, educational, research and evaluation use, including non-commercial production use.
+- Commercial use (a product or service that is sold, licensed for a fee, supported by advertising or in-app payments, or otherwise used to generate revenue) needs a paid license from Srihaas Gorantla (via https://github.com/Srihaas007).
+- Change Date: **2030-12-06**. Change License: **Apache License, Version 2.0**.
+- Apps generated with AppForge belong to the people who generate them and are not covered by this license.
+
+Third-party components (ECJ, D8/R8, apksig, AndroidX, Kotlin, and others) keep their own licenses; see [NOTICE](../NOTICE). This change is committed locally only and has not been pushed. The GitHub repository visibility was not changed. This is not legal advice; a lawyer should review it.
 
 ---
 

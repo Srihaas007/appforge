@@ -146,7 +146,7 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(16.dp))
             Text(
-                "AppForge is free and open source (Apache-2.0). No AppForge server. No mandatory account.",
+                "AppForge is free for non-commercial use (Business Source License 1.1). No AppForge server. No mandatory account.",
                 style = AfTheme.typography.caption,
                 color = c.textTertiary,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)

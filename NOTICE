@@ -1,7 +1,12 @@
 AppForge
-Copyright 2026 AppForge Contributors
+Copyright 2026 Srihaas Gorantla
 
-This product includes software developed by the AppForge project.
+This product includes software developed by Srihaas Gorantla.
+
+AppForge is licensed under the Business Source License 1.1. See the LICENSE
+file for the full terms. The Change Date is 2030-12-06, and the Change License
+is the Apache License, Version 2.0. Apps generated with AppForge belong to the
+people who generate them and are not covered by that license.
 
 ================================================================================
 Third-Party Software Notices
@@ -71,9 +76,11 @@ License Compatibility Analysis
 See docs/decisions/licensing-compatibility.md for detailed analysis.
 
 Summary:
-- ECJ (EPL-2.0): Compatible with Apache-2.0 as per EPL-2.0 section 3
-- D8/R8: Apache-2.0 (fully compatible)
-- apksig: Apache-2.0 (fully compatible)
+- ECJ (EPL-2.0): Compatible with distribution under AppForge's Business Source
+  License 1.1 when used unmodified as a dependency. EPL-2.0 section 3 also
+  designates Apache-2.0 as a Secondary License for ECJ itself.
+- D8/R8: Apache-2.0 (compatible; its own license is unchanged)
+- apksig: Apache-2.0 (compatible; its own license is unchanged)
 - android.jar: Apache-2.0 (not bundled; user downloads)
-- AndroidX: Apache-2.0 (fully compatible)
-- Kotlin: Apache-2.0 (fully compatible)
+- AndroidX: Apache-2.0 (compatible; its own license is unchanged)
+- Kotlin: Apache-2.0 (compatible; its own license is unchanged)

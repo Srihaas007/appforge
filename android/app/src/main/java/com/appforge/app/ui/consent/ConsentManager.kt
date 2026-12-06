@@ -33,7 +33,7 @@ class ConsentManager(context: Context) {
         private const val KEY_AGE_TIMESTAMP = "age_timestamp"
         
         const val CURRENT_PRIVACY_VERSION = "1.0"
-        const val CURRENT_TERMS_VERSION = "1.0"
+        const val CURRENT_TERMS_VERSION = "1.1"
     }
     
     private val prefs: SharedPreferences = 
@@ -194,8 +194,7 @@ class ConsentManager(context: Context) {
         |• Delete your data (uninstall the app)
         |• Withdraw consent (disable AI features)
         |
-        |Contact: This is an open-source project. See the GitHub repository 
-        |for issue reporting.
+        |Contact: See the GitHub repository for issue reporting.
         |
         |Version: ${CURRENT_PRIVACY_VERSION}
     """.trimMargin()
@@ -226,9 +225,11 @@ class ConsentManager(context: Context) {
         |You own the apps you create. However, you must ensure generated code 
         |does not infringe any intellectual property rights.
         |
-        |5. Open Source
-        |AppForge is licensed under Apache 2.0. The source code is available 
-        |on GitHub.
+        |5. License
+        |AppForge is licensed under the Business Source License 1.1.
+        |Personal, educational, research and evaluation use is free.
+        |Commercial use needs a paid license. Generated apps belong to you.
+        |The source code is available on GitHub.
         |
         |Version: ${CURRENT_TERMS_VERSION}
     """.trimMargin()

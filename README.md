@@ -2,7 +2,7 @@
 
 **Build small Android apps on your phone by describing them in plain English.**
 
-AppForge is an open-source Android app (Kotlin / Jetpack Compose). You sign in with your own ChatGPT account (or OpenRouter as a fallback), describe an app, and AppForge asks the model for Java source, checks it, compiles it **on the phone** (ECJ -> D8 -> packaged and signed APK), and hands it to Android's installer, which always asks you to confirm. There is no AppForge server, no cloud compiler and no AppForge account.
+AppForge is an Android app (Kotlin / Jetpack Compose). You sign in with your own ChatGPT account (or OpenRouter as a fallback), describe an app, and AppForge asks the model for Java source, checks it, compiles it **on the phone** (ECJ -> D8 -> packaged and signed APK), and hands it to Android's installer, which always asks you to confirm. There is no AppForge server, no cloud compiler and no AppForge account.
 
 **Current version: 0.1.10 (`versionCode` 11)** on branch `feat/v0.1.10`; `main` / tag `v0.1.9` is 0.1.9.
 For what works today, what has been tested and what hasn't, read **[docs/STATUS.md](docs/STATUS.md)**.
@@ -91,11 +91,21 @@ docs/                          status, generation contract, limitations, legal d
 
 ## Contributing
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for build setup, the contribution
+license grant, and how to open a pull request. In short:
+
 1. Fork the repository and create a branch.
 2. Run `./gradlew :android:app:testDebugUnitTest` (and the on-device tests if you touch the build pipeline).
 3. Update `docs/STATUS.md` with what changed and how you tested it.
-4. Open a pull request.
+4. Open a pull request. Sign off your commits with `git commit -s`.
 
 ## License
 
-Apache License 2.0 - see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+AppForge is licensed under the [Business Source License 1.1](LICENSE). In plain words:
+
+- You may use, modify and share AppForge for free if the use is not commercial. Personal, educational, research and evaluation use is allowed, including production use that is not for a commercial purpose.
+- If you use AppForge to make money (for example in a product or service that is sold, licensed for a fee, funded by advertising or in-app payments, or otherwise used to generate revenue), you need a paid commercial license. Contact Srihaas Gorantla via https://github.com/Srihaas007.
+- On 6 December 2030, this version becomes available under the Apache License, Version 2.0.
+- Apps you generate with AppForge belong to you and are not covered by this license.
+
+Third-party components keep their own licenses; see [NOTICE](NOTICE).

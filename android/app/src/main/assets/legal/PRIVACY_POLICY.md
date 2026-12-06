@@ -18,7 +18,7 @@ This Privacy Policy explains how AppForge handles your personal data in complian
 
 ## 2. About AppForge
 
-AppForge is a free, open-source Android application (Apache License 2.0) that enables users to create Android apps through natural language prompts with AI assistance.
+AppForge is a free Android application, licensed under the Business Source License 1.1, that enables users to create Android apps through natural language prompts with AI assistance. Personal, educational, research and evaluation use is permitted; commercial use requires a paid license. Apps you generate with AppForge belong to you and are not covered by that license.
 
 **Important:** AppForge does not operate any backend servers. All data processing occurs on your device or through third-party AI providers you choose to connect.
 

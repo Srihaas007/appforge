@@ -8,9 +8,9 @@
 
 ## 1. Introduction
 
-These Terms of Use ("Terms") govern your use of AppForge, a free and open-source Android application for creating Android apps through natural language prompts with AI assistance.
+These Terms of Use ("Terms") govern your use of AppForge, an Android application for creating Android apps through natural language prompts with AI assistance.
 
-AppForge is licensed under the Apache License 2.0. These Terms apply to your use of the application, not to the underlying source code which is governed by its open-source license.
+AppForge is licensed under the Business Source License 1.1. These Terms apply to your use of the application. The source code is governed by that license: free for non-commercial use; commercial use requires a paid license; this version becomes available under the Apache License, Version 2.0 on 6 December 2030. Apps you generate with AppForge belong to you and are not covered by the AppForge license.
 
 **Controller:** [Controller name / contact email]
 
@@ -90,7 +90,7 @@ See the separate [Acceptable Use Policy](./ACCEPTABLE_USE.md) for detailed restr
 
 ### 7.1 AppForge
 
-AppForge is open-source software licensed under Apache License 2.0. The source code is available at [repository URL].
+AppForge is licensed under the Business Source License 1.1. The source code is available at https://github.com/Srihaas007/appforge.
 
 ### 7.2 Generated Content
 
