@@ -41,7 +41,9 @@ Srihaas has also reported that 0.1.10 works as expected on a physical phone (gen
 
 ## Try it
 
-There are **no pre-built APKs on [GitHub Releases](https://github.com/Srihaas007/appforge/releases)** yet. Version tags (`v0.1.4`–[`v0.1.10`](https://github.com/Srihaas007/appforge/releases/tag/v0.1.10)) mark source snapshots only. To run AppForge, [build it from source](#build-from-source) and install the debug APK on an Android 8.0+ (API 26+) phone or emulator.
+Download the latest APK from **[GitHub Releases](https://github.com/Srihaas007/appforge/releases/latest)** (currently [AppForge 0.1.10](https://github.com/Srihaas007/appforge/releases/tag/v0.1.10)) and install it on an Android 8.0+ (API 26+) phone or emulator. The published 0.1.10 APK is a **debug-signed** build from the same laptop debug key used in development, so it should upgrade over an existing debug install from that key.
+
+You can also [build from source](#build-from-source).
 
 Once installed:
 
@@ -140,7 +142,7 @@ Also be aware:
 - Uninstalling AppForge deletes signing keys unless you exported a backup. Keys created before 0.1.10 cannot be exported.
 - A shared APK is installed by the other phone's own installer; that person must allow "Install unknown apps" for the app the file came through.
 - Legal documents in the app are still marked as drafts.
-- There is no Play Store listing and no GitHub Release APK yet.
+- There is no Play Store listing. The [GitHub Release](https://github.com/Srihaas007/appforge/releases/latest) APK is a debug-signed build, not a Play Store or release-keystore package.
 
 Likely next work (not started here): image and sprite import for game art, XML layouts and resources, a live OpenRouter generation test, and an in-app terms re-accept after the Business Source License change.
 

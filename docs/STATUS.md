@@ -1,6 +1,6 @@
 # AppForge status
 
-**As of 7 December 2026 (Europe/London): version 0.1.10 (`versionCode` 11) on `main` and tag `v0.1.10`. Licensed under the Business Source License 1.1. The repository was made public on 6 December 2026 (Europe/London) with the BSL 1.1 commit (`944fcda`) on `main`. Phone and emulator testing of 0.1.10 was already recorded on 28 November 2026 (Europe/London). The public README was rewritten on 7 December 2026.**  
+**As of 7 December 2026 (Europe/London): version 0.1.10 (`versionCode` 11) on `main` and tag `v0.1.10`. Licensed under the Business Source License 1.1. The repository was made public on 6 December 2026 (Europe/London) with the BSL 1.1 commit (`944fcda`) on `main`. Phone and emulator testing of 0.1.10 was already recorded on 28 November 2026 (Europe/London). The public README was rewritten on 7 December 2026. A debug-signed GitHub Release APK (`AppForge-0.1.10.apk`) was published on the existing `v0.1.10` tag the same day: [https://github.com/Srihaas007/appforge/releases/tag/v0.1.10](https://github.com/Srihaas007/appforge/releases/tag/v0.1.10).**  
 Repo: [https://github.com/Srihaas007/appforge](https://github.com/Srihaas007/appforge) (public)
 
 This is a snapshot of what the app actually does today, written for Srihaas and anyone joining the project. It is grounded in the code at that commit and in the tests we ran. Where something is only partially true, or we have not checked it, that is called out.
@@ -16,7 +16,7 @@ AppForge was relicensed from Apache License 2.0 to the **Business Source License
 - Change Date: **2030-12-06**. Change License: **Apache License, Version 2.0**.
 - Apps generated with AppForge belong to the people who generate them and are not covered by this license.
 
-Third-party components (ECJ, D8/R8, apksig, AndroidX, Kotlin, and others) keep their own licenses; see [NOTICE](../NOTICE). The BSL 1.1 relicense was pushed to `main` as `944fcda` and the GitHub repository was made public on 6 December 2026 (Europe/London). The public-facing [README](../README.md) was rewritten on 7 December 2026 so newcomers can find the project, try it, and fork it. This is not legal advice; a lawyer should review it.
+Third-party components (ECJ, D8/R8, apksig, AndroidX, Kotlin, and others) keep their own licenses; see [NOTICE](../NOTICE). The BSL 1.1 relicense was pushed to `main` as `944fcda` and the GitHub repository was made public on 6 December 2026 (Europe/London). The public-facing [README](../README.md) was rewritten on 7 December 2026 so newcomers can find the project, try it, and fork it. On the same day a GitHub Release was published for tag `v0.1.10` with the debug APK `AppForge-0.1.10.apk` (SHA-256 `1201256be778d1de0c68301f1e10b91ff1adf7ec1b2258d0e6206fac9d9e4c61`), taken from the 28 November 2026 laptop debug build whose `versionName` / `versionCode` already matched the tag; later `main` commits were not rebuilt into that APK. This is not legal advice; a lawyer should review it.
 
 ---
 
@@ -256,7 +256,7 @@ There is **no `v0.1.3` tag** (and no `0.1.3` `versionName`) in this GitHub repo.
 | 0.1.7 | [`v0.1.7`](https://github.com/Srihaas007/appforge/releases/tag/v0.1.7) (`ba68ffd`) | 8 | Change this app, version history and restore, UiKit, generated adaptive icons, minSdk attribute fix, list-row trailing fix. |
 | 0.1.8 | [`v0.1.8`](https://github.com/Srihaas007/appforge/releases/tag/v0.1.8) (`e7950d3`) | 9 | Partial replies (edits merged into current files), changes start from the last good build, rollback of failed changes, 10-minute call cap. |
 | 0.1.9 | [`v0.1.9`](https://github.com/Srihaas007/appforge/releases/tag/v0.1.9) (`2b21cd0`) | 10 | Permissions allowlist and extra activities, own name and icon, GameKit, model choice by complexity, screenshot references, step plans for big changes, STATUS.md. |
-| 0.1.10 | [`v0.1.10`](https://github.com/Srihaas007/appforge/releases/tag/v0.1.10) (`d3ef01a` on `main`; later docs commits include BSL 1.1 at `944fcda` and this README rewrite) | 11 | Share an app (share sheet, Save to Downloads), exportable signing keys, password-protected key backup and restore, cold-start deep-link crash fix, docs refresh. |
+| 0.1.10 | [`v0.1.10`](https://github.com/Srihaas007/appforge/releases/tag/v0.1.10) (`d3ef01a`; later docs commits on `main` include BSL 1.1 at `944fcda` and the public README / release notes) | 11 | Share an app (share sheet, Save to Downloads), exportable signing keys, password-protected key backup and restore, cold-start deep-link crash fix, docs refresh. GitHub Release APK: `AppForge-0.1.10.apk` (debug-signed, published 7 December 2026). |
 
 Tags and `main` live at **[https://github.com/Srihaas007/appforge](https://github.com/Srihaas007/appforge)**. Compare 0.1.7 -> 0.1.10: [ba68ffd...d3ef01a](https://github.com/Srihaas007/appforge/compare/ba68ffd...d3ef01a).
 
